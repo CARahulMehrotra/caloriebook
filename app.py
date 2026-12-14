@@ -1,4 +1,7 @@
+import json
 import re
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
 import streamlit as st
@@ -11,7 +14,8 @@ st.title("🍛 CalorieBook")
 IST = timezone(timedelta(hours=5, minutes=30))
 MEALS = ["Breakfast", "Lunch", "Dinner", "Snack"]
 PLACEHOLDER = "-- Select a food --"
-GEMINI_MODEL = "gemini-3.8-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+
 TESTER_WARNING = (
     "**This is a test version for family and friends. Adults (18+) only.**\n\n"
     "- Calories are approximate. Food values are still being checked.\n"
@@ -258,21 +262,61 @@ if st.session_state.get("user"):
         else:
             st.write(f"{label}: no entries")
 
-    # ----- TEMPORARY: Gemini connection test (remove later) -----
+    # ----- TEMPORARY: Gemini connection tests (remove later) -----
     with st.expander("Developer test (temporary)"):
         st.caption("Sends the word 'ready' to Gemini. No personal data.")
-        if st.button("Test Gemini connection"):
+        try:
+            gkey = str(st.secrets["GEMINI_API_KEY"]).strip()
+            st.caption(f"Key length: {len(gkey)}. Starts with: {gkey[:3]}")
+        except Exception:
+            gkey = ""
+            st.error("GEMINI_API_KEY is missing from secrets.")
+
+        if st.button("Test 1: with Google library"):
             try:
                 from google import genai
 
-                gclient = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+                gclient = genai.Client(api_key=gkey)
                 resp = gclient.models.generate_content(
                     model=GEMINI_MODEL,
                     contents="Reply with the single word: ready",
                 )
                 st.success("Gemini replied: " + str(resp.text))
             except Exception as e:
-                st.error("Gemini test failed.")
+                st.error("Test 1 failed.")
+                st.code(str(e))
+
+        if st.button("Test 2: direct request, no library"):
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                + GEMINI_MODEL
+                + ":generateContent"
+            )
+            body = json.dumps(
+                {
+                    "contents": [
+                        {"parts": [{"text": "Reply with the single word: ready"}]}
+                    ]
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": gkey,
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    data = json.loads(r.read().decode("utf-8"))
+                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                st.success("Direct request worked. Gemini replied: " + str(text))
+            except urllib.error.HTTPError as e:
+                st.error(f"Test 2 failed. HTTP {e.code}")
+                st.code(e.read().decode("utf-8", errors="replace"))
+            except Exception as e:
+                st.error("Test 2 failed.")
                 st.code(str(e))
 
     # ----- Delete my data -----
