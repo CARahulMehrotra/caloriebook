@@ -3,48 +3,75 @@ from supabase import create_client
 
 st.set_page_config(page_title="CalorieBook", page_icon="🍛")
 st.title("🍛 CalorieBook")
-st.caption("Connection test. Not the real app yet.")
+st.caption("Test version. Calories are approximate. Not medical advice.")
 
 
-@st.cache_resource
 def get_client():
-    return create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
+    # One client per person. Never share a client between people,
+    # or one person's login could leak to another.
+    if "sb" not in st.session_state:
+        st.session_state.sb = create_client(
+            st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"]
+        )
+    return st.session_state.sb
 
 
-try:
-    supabase = get_client()
-except Exception as e:
-    st.error("Could not connect to Supabase. Check your Streamlit secrets.")
-    st.code(str(e))
+sb = get_client()
+
+# ---------- Logged in ----------
+if st.session_state.get("user"):
+    st.success("You are logged in.")
+    st.write("Email: " + st.session_state.user.email)
+    if st.button("Log out"):
+        try:
+            sb.auth.sign_out()
+        except Exception:
+            pass
+        st.session_state.clear()
+        st.rerun()
     st.stop()
 
-st.subheader("Save a test note")
-note = st.text_input("Type any note")
+# ---------- Logged out ----------
+tab_login, tab_signup = st.tabs(["Log in", "Sign up"])
 
-if st.button("Save to database"):
-    if note.strip() == "":
-        st.warning("Type something first.")
-    else:
-        try:
-            supabase.table("test_rows").insert({"note": note.strip()}).execute()
-            st.success("Saved.")
-        except Exception as e:
-            st.error("Save failed.")
-            st.code(str(e))
+with tab_login:
+    email = st.text_input("Email", key="login_email")
+    password = st.text_input("Password", type="password", key="login_password")
+    if st.button("Log in"):
+        if not email or not password:
+            st.warning("Enter email and password.")
+        else:
+            try:
+                res = sb.auth.sign_in_with_password(
+                    {"email": email.strip(), "password": password}
+                )
+                st.session_state.user = res.user
+                st.rerun()
+            except Exception as e:
+                st.error("Login failed.")
+                st.code(str(e))
 
-st.subheader("Saved notes (latest 10)")
-try:
-    result = (
-        supabase.table("test_rows")
-        .select("id, note, created_at")
-        .order("id", desc=True)
-        .limit(10)
-        .execute()
+with tab_signup:
+    email2 = st.text_input("Email", key="signup_email")
+    password2 = st.text_input(
+        "Password (at least 6 characters)", type="password", key="signup_password"
     )
-    if result.data:
-        st.table(result.data)
-    else:
-        st.info("No notes yet.")
-except Exception as e:
-    st.error("Could not read notes.")
-    st.code(str(e))
+    if st.button("Create account"):
+        if not email2 or len(password2) < 6:
+            st.warning("Enter an email and a password of at least 6 characters.")
+        else:
+            try:
+                res = sb.auth.sign_up(
+                    {"email": email2.strip(), "password": password2}
+                )
+                if res.session:
+                    st.session_state.user = res.user
+                    st.rerun()
+                else:
+                    st.info(
+                        "Account created. Check your email for a confirmation "
+                        "link, click it, then come back and log in."
+                    )
+            except Exception as e:
+                st.error("Sign up failed.")
+                st.code(str(e))
