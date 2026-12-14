@@ -129,7 +129,15 @@ if st.session_state.get("user"):
         st.info("No match. Try another spelling.")
     else:
         by_name = {f["name"]: f for f in foods}
-        choice = st.selectbox("Pick a food", [PLACEHOLDER] + list(by_name.keys()))
+        names = list(by_name.keys())
+        if len(names) == 1:
+            # Only one match: select it, no extra tap needed.
+            choice = st.selectbox("Pick a food", names)
+        else:
+            # Several matches: make the person choose, so nothing
+            # is saved by accident.
+            choice = st.selectbox("Pick a food", [PLACEHOLDER] + names)
+
         if choice == PLACEHOLDER:
             st.caption("Choose a food from the list above.")
         else:
