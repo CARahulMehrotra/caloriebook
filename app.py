@@ -11,8 +11,7 @@ st.title("🍛 CalorieBook")
 IST = timezone(timedelta(hours=5, minutes=30))
 MEALS = ["Breakfast", "Lunch", "Dinner", "Snack"]
 PLACEHOLDER = "-- Select a food --"
-GEMINI_MODEL = "gemini-3.5-flash-lite"
-
+GEMINI_MODEL = "gemini-3.8-flash"
 TESTER_WARNING = (
     "**This is a test version for family and friends. Adults (18+) only.**\n\n"
     "- Calories are approximate. Food values are still being checked.\n"
