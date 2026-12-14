@@ -11,12 +11,16 @@ st.title("🍛 CalorieBook")
 IST = timezone(timedelta(hours=5, minutes=30))
 MEALS = ["Breakfast", "Lunch", "Dinner", "Snack"]
 PLACEHOLDER = "-- Select a food --"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 TESTER_WARNING = (
-    "**This is a test version for family and friends.**\n\n"
+    "**This is a test version for family and friends. Adults (18+) only.**\n\n"
     "- Calories are approximate. Food values are still being checked.\n"
     "- This is a food diary. It is not medical or diet advice. "
     "See a doctor or dietitian for health advice.\n"
+    "- **Voice input goes to Google AI. This is a free service, and people at "
+    "Google may read what you say. Do not say anything personal or private.** "
+    "Your voice recording is not saved by this app.\n"
     "- Your email and diary entries are stored on Supabase servers. "
     "Only you can see your own diary in the app.\n"
     "- You can erase your diary with the Delete my data button at the bottom."
@@ -255,6 +259,23 @@ if st.session_state.get("user"):
         else:
             st.write(f"{label}: no entries")
 
+    # ----- TEMPORARY: Gemini connection test (remove later) -----
+    with st.expander("Developer test (temporary)"):
+        st.caption("Sends the word 'ready' to Gemini. No personal data.")
+        if st.button("Test Gemini connection"):
+            try:
+                from google import genai
+
+                gclient = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+                resp = gclient.models.generate_content(
+                    model=GEMINI_MODEL,
+                    contents="Reply with the single word: ready",
+                )
+                st.success("Gemini replied: " + str(resp.text))
+            except Exception as e:
+                st.error("Gemini test failed.")
+                st.code(str(e))
+
     # ----- Delete my data -----
     st.divider()
     st.subheader("Delete my data")
@@ -302,8 +323,11 @@ with tab_signup:
     password2 = st.text_input(
         "Password (at least 6 characters)", type="password", key="signup_password"
     )
+    adult = st.checkbox("I am 18 or older.", key="signup_adult")
     if st.button("Create account"):
-        if not email2 or len(password2) < 6:
+        if not adult:
+            st.warning("This app is for adults (18+) only. Tick the box to continue.")
+        elif not email2 or len(password2) < 6:
             st.warning("Enter an email and a password of at least 6 characters.")
         else:
             try:
