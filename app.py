@@ -46,7 +46,9 @@ sb = get_client()
 # ---------- Logged in ----------
 if st.session_state.get("user"):
     user = st.session_state.user
-    today = datetime.now(IST).date().isoformat()
+    today_date = datetime.now(IST).date()
+    today = today_date.isoformat()
+    week_start = (today_date - timedelta(days=6)).isoformat()
 
     top1, top2 = st.columns([3, 1])
     top1.write("Logged in: " + user.email)
@@ -61,22 +63,26 @@ if st.session_state.get("user"):
     if st.session_state.get("msg"):
         st.success(st.session_state.pop("msg"))
 
-    # ----- Today's diary -----
-    st.subheader("Today")
+    # ----- Read the last 7 days once -----
     try:
-        res = (
+        week = (
             sb.table("diary_entries")
-            .select("id, meal, food_name, unit_name, quantity, kcal")
-            .eq("entry_date", today)
-            .order("created_at")
+            .select("id, entry_date, meal, food_name, unit_name, quantity, kcal")
+            .gte("entry_date", week_start)
+            .order("created_at", desc=True)
             .execute()
+            .data
         )
-        entries = res.data
     except Exception as e:
-        entries = []
+        week = []
         st.error("Could not read your diary. Log out, log in again, and retry.")
         st.code(str(e))
 
+    entries = [e for e in week if e["entry_date"] == today]
+    entries.reverse()  # oldest first for today's list
+
+    # ----- Today's diary -----
+    st.subheader("Today")
     total = sum(e["kcal"] for e in entries)
     st.metric("Total today (approx.)", f"{round(total)} kcal")
 
@@ -96,6 +102,55 @@ if st.session_state.get("user"):
                 st.code(str(ex))
     if not entries:
         st.info("Nothing logged today.")
+
+    # ----- Recent meals -----
+    st.subheader("Recent meals")
+    recent = []
+    seen = set()
+    for e in week:  # newest first
+        key = (e["food_name"], e["unit_name"], e["quantity"])
+        if key not in seen:
+            seen.add(key)
+            recent.append(e)
+        if len(recent) >= 8:
+            break
+
+    if not recent:
+        st.caption("Meals you log will show here for one-tap adding.")
+    else:
+        re_meal = st.selectbox("Add recent meal to", MEALS, key="re_meal")
+        for i, e in enumerate(recent):
+            r1, r2 = st.columns([5, 2])
+            r1.write(f"{e['food_name']}, {e['quantity']:g} x {e['unit_name']}")
+            if r2.button("Add again", key=f"re_{i}"):
+                try:
+                    f = (
+                        sb.table("foods")
+                        .select("name, unit_name, kcal_per_unit")
+                        .eq("name", e["food_name"])
+                        .execute()
+                        .data
+                    )
+                    if not f:
+                        st.error("This food is no longer in the food list.")
+                    else:
+                        f = f[0]
+                        sb.table("diary_entries").insert(
+                            {
+                                "user_id": user.id,
+                                "entry_date": today,
+                                "meal": re_meal,
+                                "food_name": f["name"],
+                                "unit_name": f["unit_name"],
+                                "quantity": e["quantity"],
+                                "kcal": round(e["quantity"] * f["kcal_per_unit"], 1),
+                            }
+                        ).execute()
+                        st.session_state["msg"] = f"Added again: {f['name']}."
+                        st.rerun()
+                except Exception as ex:
+                    st.error("Could not add.")
+                    st.code(str(ex))
 
     # ----- Add food -----
     st.subheader("Add food")
@@ -131,11 +186,8 @@ if st.session_state.get("user"):
         by_name = {f["name"]: f for f in foods}
         names = list(by_name.keys())
         if len(names) == 1:
-            # Only one match: select it, no extra tap needed.
             choice = st.selectbox("Pick a food", names)
         else:
-            # Several matches: make the person choose, so nothing
-            # is saved by accident.
             choice = st.selectbox("Pick a food", [PLACEHOLDER] + names)
 
         if choice == PLACEHOLDER:
@@ -177,6 +229,17 @@ if st.session_state.get("user"):
                 except Exception as e:
                     st.error("Save failed.")
                     st.code(str(e))
+
+    # ----- Last 7 days -----
+    st.subheader("Last 7 days")
+    for i in range(7):
+        d = today_date - timedelta(days=i)
+        day_total = sum(e["kcal"] for e in week if e["entry_date"] == d.isoformat())
+        label = d.strftime("%a %d %b")
+        if day_total > 0:
+            st.write(f"{label}: **{round(day_total)} kcal**")
+        else:
+            st.write(f"{label}: no entries")
     st.stop()
 
 # ---------- Logged out ----------
