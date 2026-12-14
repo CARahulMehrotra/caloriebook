@@ -6,12 +6,21 @@ from supabase import create_client
 
 st.set_page_config(page_title="CalorieBook", page_icon="🍛")
 st.title("🍛 CalorieBook")
-st.caption("Test version. Calories are approximate. Not medical advice.")
 
 # India has no daylight saving, so a fixed +5:30 offset is safe.
 IST = timezone(timedelta(hours=5, minutes=30))
 MEALS = ["Breakfast", "Lunch", "Dinner", "Snack"]
 PLACEHOLDER = "-- Select a food --"
+
+TESTER_WARNING = (
+    "**This is a test version for family and friends.**\n\n"
+    "- Calories are approximate. Food values are still being checked.\n"
+    "- This is a food diary. It is not medical or diet advice. "
+    "See a doctor or dietitian for health advice.\n"
+    "- Your email and diary entries are stored on Supabase servers. "
+    "Only you can see your own diary in the app.\n"
+    "- You can erase your diary with the Delete my data button at the bottom."
+)
 
 
 def get_client():
@@ -50,6 +59,8 @@ if st.session_state.get("user"):
     today = today_date.isoformat()
     week_start = (today_date - timedelta(days=6)).isoformat()
 
+    st.caption("Test version. Calories are approximate. Not medical advice.")
+
     top1, top2 = st.columns([3, 1])
     top1.write("Logged in: " + user.email)
     if top2.button("Log out"):
@@ -59,6 +70,9 @@ if st.session_state.get("user"):
             pass
         st.session_state.clear()
         st.rerun()
+
+    with st.expander("About this test version"):
+        st.markdown(TESTER_WARNING)
 
     if st.session_state.get("msg"):
         st.success(st.session_state.pop("msg"))
@@ -240,9 +254,29 @@ if st.session_state.get("user"):
             st.write(f"{label}: **{round(day_total)} kcal**")
         else:
             st.write(f"{label}: no entries")
+
+    # ----- Delete my data -----
+    st.divider()
+    st.subheader("Delete my data")
+    st.caption(
+        "This erases all your diary entries for good. It does not delete your "
+        "login account. Ask the app owner to delete the account."
+    )
+    sure = st.checkbox("I understand. Erase all my diary entries.", key="sure")
+    if st.button("Delete my data", disabled=not sure):
+        try:
+            sb.table("diary_entries").delete().eq("user_id", user.id).execute()
+            st.session_state["msg"] = "All your diary entries were deleted."
+            st.session_state.pop("sure", None)
+            st.rerun()
+        except Exception as e:
+            st.error("Delete failed.")
+            st.code(str(e))
     st.stop()
 
 # ---------- Logged out ----------
+st.warning(TESTER_WARNING)
+
 tab_login, tab_signup = st.tabs(["Log in", "Sign up"])
 
 with tab_login:
@@ -263,6 +297,7 @@ with tab_login:
                 st.code(str(e))
 
 with tab_signup:
+    st.caption("By creating an account you accept the test notice above.")
     email2 = st.text_input("Email", key="signup_email")
     password2 = st.text_input(
         "Password (at least 6 characters)", type="password", key="signup_password"
