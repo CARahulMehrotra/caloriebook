@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timedelta, timezone
 
 import streamlit as st
@@ -10,6 +11,7 @@ st.caption("Test version. Calories are approximate. Not medical advice.")
 # India has no daylight saving, so a fixed +5:30 offset is safe.
 IST = timezone(timedelta(hours=5, minutes=30))
 MEALS = ["Breakfast", "Lunch", "Dinner", "Snack"]
+PLACEHOLDER = "-- Select a food --"
 
 
 def get_client():
@@ -20,6 +22,23 @@ def get_client():
             st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"]
         )
     return st.session_state.sb
+
+
+def rank(food, q):
+    """0 = best match. 4 = match inside a word only (weak)."""
+    ql = q.lower()
+    name = food["name"].lower()
+    aliases = (food.get("aliases") or "").lower()
+    if name.startswith(ql):
+        return 0
+    if any(a.strip().startswith(ql) for a in aliases.split(";")):
+        return 1
+    words = [w for w in re.split(r"[;\s/()]+", name + " " + aliases) if w]
+    if any(w.startswith(ql) for w in words):
+        return 2
+    if ql in name:
+        return 3
+    return 4
 
 
 sb = get_client()
@@ -91,56 +110,65 @@ if st.session_state.get("user"):
     foods = []
     try:
         query = sb.table("foods").select(
-            "name, unit_name, unit_grams, kcal_per_unit, verified"
+            "name, aliases, unit_name, unit_grams, kcal_per_unit, verified"
         )
         if clean:
             query = query.or_(f"name.ilike.%{clean}%,aliases.ilike.%{clean}%")
-        foods = query.order("name").limit(50).execute().data
+        foods = query.order("name").limit(100).execute().data
     except Exception as e:
         st.error("Could not read the food list. Log out, log in again, and retry.")
         st.code(str(e))
+
+    if clean and foods:
+        foods.sort(key=lambda f: (rank(f, clean), f["name"]))
+        good = [f for f in foods if rank(f, clean) <= 3]
+        if good:
+            foods = good
 
     if not foods:
         st.info("No match. Try another spelling.")
     else:
         by_name = {f["name"]: f for f in foods}
-        choice = st.selectbox("Pick a food", list(by_name.keys()))
-        food = by_name[choice]
-        st.caption(
-            f"1 unit = {food['unit_name']} (about {food['unit_grams']} g) = "
-            f"{food['kcal_per_unit']} kcal"
-            + ("" if food["verified"] else ". Value not yet verified.")
-        )
+        choice = st.selectbox("Pick a food", [PLACEHOLDER] + list(by_name.keys()))
+        if choice == PLACEHOLDER:
+            st.caption("Choose a food from the list above.")
+        else:
+            food = by_name[choice]
+            st.caption(
+                f"1 unit = {food['unit_name']} (about {food['unit_grams']} g) = "
+                f"{food['kcal_per_unit']} kcal"
+                + ("" if food["verified"] else ". Value not yet verified.")
+            )
 
-        qty = st.number_input(
-            f"How many units? ({food['unit_name']})",
-            min_value=0.25,
-            max_value=20.0,
-            value=1.0,
-            step=0.25,
-        )
-        meal = st.selectbox("Meal", MEALS)
-        kcal = round(qty * food["kcal_per_unit"], 1)
-        st.write(f"**This entry: about {round(kcal)} kcal**")
+            qty = st.number_input(
+                f"How many units? ({food['unit_name']})",
+                min_value=0.25,
+                max_value=20.0,
+                value=1.0,
+                step=0.25,
+            )
+            meal = st.selectbox("Meal", MEALS)
+            kcal = round(qty * food["kcal_per_unit"], 1)
+            st.write(f"**This entry: about {round(kcal)} kcal**")
 
-        if st.button("Save to diary"):
-            try:
-                sb.table("diary_entries").insert(
-                    {
-                        "user_id": user.id,
-                        "entry_date": today,
-                        "meal": meal,
-                        "food_name": food["name"],
-                        "unit_name": food["unit_name"],
-                        "quantity": qty,
-                        "kcal": kcal,
-                    }
-                ).execute()
-                st.session_state["msg"] = f"Saved: {food['name']}."
-                st.rerun()
-            except Exception as e:
-                st.error("Save failed.")
-                st.code(str(e))
+            if st.button("Save to diary"):
+                try:
+                    sb.table("diary_entries").insert(
+                        {
+                            "user_id": user.id,
+                            "entry_date": today,
+                            "meal": meal,
+                            "food_name": food["name"],
+                            "unit_name": food["unit_name"],
+                            "quantity": qty,
+                            "kcal": kcal,
+                        }
+                    ).execute()
+                    st.session_state["msg"] = f"Saved: {food['name']}."
+                    st.rerun()
+                except Exception as e:
+                    st.error("Save failed.")
+                    st.code(str(e))
     st.stop()
 
 # ---------- Logged out ----------
