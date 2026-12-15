@@ -12,6 +12,7 @@ st.title("🍛 CalorieBook")
 # India has no daylight saving, so a fixed +5:30 offset is safe.
 IST = timezone(timedelta(hours=5, minutes=30))
 MEALS = ["Breakfast", "Lunch", "Dinner", "Snack"]
+DAY_TAGS = ["Normal", "Fasting", "Festival or party", "Travel", "Ate out", "Unwell"]
 PLACEHOLDER = "-- Select a food --"
 SKIP = "-- Skip this item --"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
@@ -390,6 +391,22 @@ if st.session_state.get("user"):
         st.error("Could not read your diary. Log out, log in again, and retry.")
         st.code(str(e))
 
+    # ----- Day tags for the last 7 days -----
+    tags_week = {}
+    try:
+        tag_rows = (
+            sb.table("day_context")
+            .select("day, tag")
+            .gte("day", week_start)
+            .execute()
+            .data
+        )
+        for r in tag_rows:
+            tags_week[r["day"]] = r["tag"]
+    except Exception as e:
+        st.warning("Day tags could not be read right now. Diary still works.")
+        st.code(str(e))
+
     entries = [e for e in week if e["entry_date"] == today]
     entries.reverse()  # oldest first for today's list
 
@@ -397,6 +414,38 @@ if st.session_state.get("user"):
     st.subheader("Today")
     total = sum(e["kcal"] for e in entries)
     st.metric("Total today (approx.)", f"{round(total)} kcal")
+
+    # ----- Day tag -----
+    tag_key = f"day_tag_pick_{today}"
+    tag_options = ["Not set"] + DAY_TAGS
+    cur_tag = tags_week.get(today)
+    tag_index = tag_options.index(cur_tag) if cur_tag in tag_options else 0
+
+    def save_day_tag():
+        choice = st.session_state[tag_key]
+        try:
+            sb.table("day_context").delete().eq("user_id", user.id).eq(
+                "day", today
+            ).execute()
+            if choice != "Not set":
+                sb.table("day_context").insert(
+                    {"user_id": user.id, "day": today, "tag": choice}
+                ).execute()
+            st.session_state["msg"] = "Day tag saved."
+        except Exception as ex:
+            st.session_state["tag_err"] = str(ex)
+
+    st.selectbox(
+        "What kind of day is today? (optional)",
+        tag_options,
+        index=tag_index,
+        key=tag_key,
+        on_change=save_day_tag,
+        help="Used only to explain your patterns in the dashboard and report.",
+    )
+    if st.session_state.get("tag_err"):
+        st.error("Day tag was not saved.")
+        st.code(st.session_state.pop("tag_err"))
 
     for e in entries:
         c1, c2 = st.columns([5, 1])
@@ -680,6 +729,9 @@ if st.session_state.get("user"):
         d = today_date - timedelta(days=i)
         day_total = sum(e["kcal"] for e in week if e["entry_date"] == d.isoformat())
         label = d.strftime("%a %d %b")
+        day_tag = tags_week.get(d.isoformat())
+        if day_tag:
+            label += f" ({day_tag})"
         if day_total > 0:
             st.write(f"{label}: **{round(day_total)} kcal**")
         else:
@@ -689,14 +741,15 @@ if st.session_state.get("user"):
     st.divider()
     st.subheader("Delete my data")
     st.caption(
-        "This erases all your diary entries for good. It does not delete your "
+        "This erases all your diary entries and day tags for good. It does not delete your "
         "login account. Ask the app owner to delete the account."
     )
     sure = st.checkbox("I understand. Erase all my diary entries.", key="sure")
     if st.button("Delete my data", disabled=not sure):
         try:
             sb.table("diary_entries").delete().eq("user_id", user.id).execute()
-            st.session_state["msg"] = "All your diary entries were deleted."
+            sb.table("day_context").delete().eq("user_id", user.id).execute()
+            st.session_state["msg"] = "All your diary entries and day tags were deleted."
             st.session_state.pop("sure", None)
             st.rerun()
         except Exception as e:
