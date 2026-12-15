@@ -349,6 +349,183 @@ def render_review(src, vn, items, foods_all, sb, user, today):
         st.rerun()
 
 
+def fetch_diary_range(client, start_iso):
+    """Read all diary rows from start_iso, in pages, so none are dropped."""
+    rows, offset, size = [], 0, 1000
+    while True:
+        page = (
+            client.table("diary_entries")
+            .select("entry_date, meal, food_name, quantity, kcal, input_method, created_at")
+            .gte("entry_date", start_iso)
+            .order("id")
+            .range(offset, offset + size - 1)
+            .execute()
+            .data
+        )
+        rows.extend(page)
+        if len(page) < size:
+            return rows
+        offset += size
+
+
+def render_insights(client, today_date):
+    import pandas as pd
+
+    st.subheader("Insights")
+    choice = st.radio(
+        "Period",
+        ["Last 7 days", "Last 30 days", "Last 90 days"],
+        index=1,
+        horizontal=True,
+        key="ins_period",
+    )
+    n_days = {"Last 7 days": 7, "Last 30 days": 30, "Last 90 days": 90}[choice]
+    start = today_date - timedelta(days=n_days - 1)
+
+    try:
+        rows = fetch_diary_range(client, start.isoformat())
+    except Exception as e:
+        st.error("Could not read your diary. Log out, log in again, and retry.")
+        st.code(str(e))
+        return
+    try:
+        tag_rows = (
+            client.table("day_context")
+            .select("day, tag")
+            .gte("day", start.isoformat())
+            .execute()
+            .data
+        )
+    except Exception:
+        tag_rows = []
+
+    st.caption(
+        "These figures show only what you logged. Days or meals you skipped "
+        "are not counted, so this is logged calories, not total intake. "
+        "Calories are approximate. This is a diary, not advice."
+    )
+
+    if not rows:
+        st.info("Nothing logged in this period yet.")
+        return
+
+    df = pd.DataFrame(rows)
+    df["kcal"] = pd.to_numeric(df["kcal"])
+    df["date"] = pd.to_datetime(df["entry_date"])
+    daily = df.groupby("date")["kcal"].sum()
+    days_logged = len(daily)
+
+    # 1. Days logged
+    st.metric("Days logged", f"{days_logged} of {n_days}")
+
+    # 2. Data quality
+    st.markdown("**Data quality**")
+    foods = load_all_foods(client)
+    ver = df["food_name"].map(lambda n: foods.get(n, {}).get("verified"))
+    kcal_total = df["kcal"].sum()
+    kcal_ver = df.loc[ver == True, "kcal"].sum()  # noqa: E712
+    kcal_unk = df.loc[ver.isna(), "kcal"].sum()
+    st.write(
+        f"- {round(kcal_ver / kcal_total * 100)}% of logged calories come from "
+        f"foods whose value is checked against IFCT 2017."
+    )
+    st.write(
+        f"- {round((kcal_total - kcal_ver - kcal_unk) / kcal_total * 100)}% "
+        "come from foods with estimated values."
+    )
+    if kcal_unk > 0:
+        st.write(
+            f"- {round(kcal_unk / kcal_total * 100)}% are for foods no longer "
+            "in the food list."
+        )
+    method = df["input_method"].fillna("not recorded")
+    mc = method.value_counts()
+    st.write(
+        "- Entries by input: "
+        + ", ".join(f"{k} {round(v / len(df) * 100)}%" for k, v in mc.items())
+        + ". Voice and photo entries are estimates."
+    )
+    st.caption(
+        "Checked status is as of today's food list. Quantities are what you "
+        "entered. Even checked foods depend on the portion size you chose."
+    )
+
+    if days_logged < 7:
+        st.info(
+            "Log a few more days to see patterns. Charts need at least 7 "
+            "logged days."
+        )
+        return
+
+    # 3. Daily line
+    st.markdown("**Daily calories (logged)**")
+    full = pd.date_range(start, today_date)
+    st.line_chart(daily.reindex(full).rename("kcal"))
+    st.caption("Gaps are days with nothing logged.")
+
+    # 4. Average by meal
+    st.markdown("**Average by meal**")
+    pm = df.groupby(["date", "meal"])["kcal"].sum().reset_index()
+    out = []
+    for m in MEALS:
+        sub = pm[pm["meal"] == m]
+        if len(sub):
+            out.append(
+                {"Meal": m, "Average kcal": round(sub["kcal"].mean()), "Days logged": len(sub)}
+            )
+    if out:
+        mdf = pd.DataFrame(out)
+        st.bar_chart(mdf.set_index("Meal")["Average kcal"])
+        st.dataframe(mdf, hide_index=True)
+    st.caption("Averaged over the days that meal was logged.")
+
+    # 5. Weekday vs weekend
+    st.markdown("**Weekday vs weekend**")
+    dd = daily.reset_index()
+    dd["Type"] = dd["date"].dt.weekday.map(lambda w: "Weekend" if w >= 5 else "Weekday")
+    wk = dd.groupby("Type")["kcal"].agg(["mean", "count"]).reset_index()
+    wk.columns = ["Type", "Average kcal", "Days logged"]
+    wk["Average kcal"] = wk["Average kcal"].round()
+    st.dataframe(wk, hide_index=True)
+
+    # 6. Top foods
+    st.markdown("**Top 10 foods**")
+    top = (
+        df.groupby("food_name")
+        .agg(Times=("kcal", "size"), Total_kcal=("kcal", "sum"))
+        .sort_values(["Times", "Total_kcal"], ascending=False)
+        .head(10)
+        .reset_index()
+    )
+    top.columns = ["Food", "Times logged", "Total kcal"]
+    top["Total kcal"] = top["Total kcal"].round()
+    st.dataframe(top, hide_index=True)
+
+    # 7. By day tag
+    st.markdown("**By day tag**")
+    tmap = {r["day"]: r["tag"] for r in tag_rows}
+    dd["Tag"] = dd["date"].dt.strftime("%Y-%m-%d").map(lambda d: tmap.get(d, "Untagged"))
+    tg = dd.groupby("Tag")["kcal"].agg(["count", "mean"]).reset_index()
+    tg.columns = ["Tag", "Days", "Average kcal"]
+    tg["Average kcal"] = tg["Average kcal"].round()
+    st.dataframe(tg, hide_index=True)
+    st.caption(
+        "Tags are optional, so many days are untagged. With few days per "
+        "tag, treat these averages as rough."
+    )
+
+    # 8. When you log
+    st.markdown("**When entries were logged**")
+    ts = pd.to_datetime(df["created_at"], utc=True).dt.tz_convert("Asia/Kolkata")
+    ev = ts.dt.floor("min").drop_duplicates()
+    hrs = ev.dt.hour.value_counts().reindex(range(24), fill_value=0).sort_index()
+    st.bar_chart(hrs.rename("Times logged"))
+    st.caption(
+        "Hour of day (India time) when you added entries. This is when you "
+        "logged, not when you ate."
+    )
+
+
 sb = get_client()
 
 # ---------- Logged in ----------
@@ -375,6 +552,17 @@ if st.session_state.get("user"):
 
     if st.session_state.get("msg"):
         st.success(st.session_state.pop("msg"))
+
+    view_mode = st.radio(
+        "View",
+        ["Diary", "Insights"],
+        horizontal=True,
+        key="view_mode",
+        label_visibility="collapsed",
+    )
+    if view_mode == "Insights":
+        render_insights(sb, today_date)
+        st.stop()
 
     # ----- Read the last 7 days once -----
     try:
