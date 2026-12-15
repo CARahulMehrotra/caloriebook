@@ -308,6 +308,7 @@ def render_review(src, vn, items, foods_all, sb, user, today):
                 "unit_name": f["unit_name"],
                 "quantity": vq,
                 "kcal": vk,
+                "input_method": src,
             }
         )
 
@@ -437,6 +438,7 @@ if st.session_state.get("user"):
                                 "unit_name": f["unit_name"],
                                 "quantity": e["quantity"],
                                 "kcal": round(e["quantity"] * f["kcal_per_unit"], 1),
+                                "input_method": "recent",
                             }
                         ).execute()
                         st.session_state["msg"] = f"Added again: {f['name']}."
@@ -629,6 +631,7 @@ if st.session_state.get("user"):
                             "unit_name": food["unit_name"],
                             "quantity": qty,
                             "kcal": kcal,
+                            "input_method": "search",
                         }
                     ).execute()
                     st.session_state["msg"] = f"Saved: {food['name']}."
