@@ -529,11 +529,22 @@ if st.session_state.get("user"):
                 horizontal=True,
                 key=f"photo_mode_{pn}",
             )
+            img = None
+            cam_key = f"cam_on_{pn}"
             if mode == "Take a photo":
-                img = st.camera_input(
-                    "Take a photo of your plate. Food only, no people.",
-                    key=f"photo_cam_{pn}",
-                )
+                if st.session_state.get(cam_key):
+                    img = st.camera_input(
+                        "Take a photo of your plate. Food only, no people.",
+                        key=f"photo_cam_{pn}",
+                    )
+                    if st.button("Close camera", key=f"cam_close_{pn}"):
+                        st.session_state[cam_key] = False
+                        st.rerun()
+                else:
+                    st.caption("The camera stays off until you open it.")
+                    if st.button("Open camera", key=f"cam_open_{pn}"):
+                        st.session_state[cam_key] = True
+                        st.rerun()
             else:
                 img = st.file_uploader(
                     "Choose a photo of your plate. Food only, no people.",
@@ -544,6 +555,7 @@ if st.session_state.get("user"):
                     st.image(img, width=250)
 
             if img is not None:
+                photo_ok = False
                 if st.button("Identify food", key=f"photo_go_{pn}"):
                     raw = img.getvalue()
                     if len(raw) > 10_000_000:
@@ -559,6 +571,7 @@ if st.session_state.get("user"):
                                 st.session_state["photo_parse_id"] = (
                                     st.session_state.get("photo_parse_id", 0) + 1
                                 )
+                                photo_ok = True
                             except Exception as ex:
                                 st.session_state.pop("photo_items", None)
                                 st.error(
@@ -566,6 +579,9 @@ if st.session_state.get("user"):
                                     "Try again, or use search below."
                                 )
                                 st.code(str(ex))
+                if photo_ok:
+                    st.session_state[cam_key] = False
+                    st.rerun()
 
             p_items = st.session_state.get("photo_items")
             if p_items is not None:
