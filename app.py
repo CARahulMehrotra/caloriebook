@@ -349,6 +349,115 @@ def render_review(src, vn, items, foods_all, sb, user, today):
         st.rerun()
 
 
+# Friendly names shown to the user -> food table category
+CUSTOM_CATS = {
+    "Roti, paratha, bread": "Bread",
+    "Breakfast item": "Breakfast",
+    "Dal, kadhi, sambar": "Dal",
+    "Sabzi, curry": "Vegetable",
+    "Paneer dish": "Paneer",
+    "Rice dish": "Rice",
+    "Chicken, mutton, fish": "Non-veg",
+    "Snack, chaat, fast food": "Snack",
+    "Sweet, dessert": "Sweet",
+    "Drink": "Drink",
+    "Milk, curd, raita": "Dairy",
+    "Fruit": "Fruit",
+    "Salad": "Salad",
+    "Soup": "Soup",
+    "Nuts, dry fruit": "Dry fruit",
+}
+
+
+def category_stats(client):
+    """Typical unit and calories per food type, taken from the food table."""
+    if "cat_stats" not in st.session_state:
+        rows = client.table("foods").select("category, unit_name, kcal_per_unit").execute().data
+        by = {}
+        for r in rows:
+            by.setdefault(r["category"], []).append(r)
+        stats = {}
+        for cat, rs in by.items():
+            units = [r["unit_name"] for r in rs]
+            unit = max(sorted(set(units)), key=units.count)
+            vals = sorted(float(r["kcal_per_unit"]) for r in rs if r["unit_name"] == unit)
+            n = len(vals)
+
+            def q(p):
+                return vals[min(n - 1, int(round(p * (n - 1))))]
+
+            stats[cat] = {"unit": unit, "median": q(0.5), "low": q(0.25), "high": q(0.75)}
+        st.session_state["cat_stats"] = stats
+    return st.session_state["cat_stats"]
+
+
+def render_custom_meal(client, user, today):
+    stats = category_stats(client)
+    st.caption(
+        "Use this only if search cannot find your food. These calories do not "
+        "come from the food table. They are either your own number or a rough "
+        "estimate for that type of food, and they are marked as Custom."
+    )
+    name = st.text_input("Name of your meal", max_chars=60, key="cm_name",
+                         placeholder="for example: Lauki kofta")
+    clean_name = " ".join(name.split())
+    labels = ["-- Select a type --"] + [l for l, c in CUSTOM_CATS.items() if c in stats]
+    label = st.selectbox("What type of food is it?", labels, key="cm_cat")
+    meal = st.selectbox("Meal", MEALS, key="cm_meal")
+
+    existing = {n.lower() for n in load_all_foods(client).keys()}
+    clash = clean_name.lower() in existing
+    if clash:
+        st.warning("This food is already in the list. Please search for it instead.")
+    if label == labels[0]:
+        st.caption("Pick a type of food to continue.")
+        return
+
+    s = stats[CUSTOM_CATS[label]]
+    unit = s["unit"]
+    qty = st.number_input(f"How many? ({unit})", min_value=0.25, max_value=20.0,
+                          value=1.0, step=0.25, key="cm_qty")
+    est = round(qty * s["median"])
+    basis = st.radio("Calories", ["Use a rough estimate", "I know the calories"], key="cm_basis")
+    if basis == "Use a rough estimate":
+        kcal = est
+        st.info(
+            f"Rough estimate: about {kcal} kcal. Most foods of this type are "
+            f"{round(s['low'])} to {round(s['high'])} kcal per {unit}. Yours "
+            "may be higher or lower, so use your own number if you know it."
+        )
+    else:
+        kcal = st.number_input("Total calories for this portion", min_value=0,
+                               max_value=3000, value=int(est), step=5,
+                               key=f"cm_kcal_{label}_{qty}")
+    st.write(f"**This entry: about {round(kcal)} kcal**")
+
+    ok = len(clean_name) >= 2 and not clash and kcal > 0
+    if len(clean_name) < 2:
+        st.caption("Enter a name for your meal to save it.")
+    if st.button("Save to diary", key="cm_save", disabled=not ok):
+        try:
+            client.table("diary_entries").insert(
+                {
+                    "user_id": user.id,
+                    "entry_date": today,
+                    "meal": meal,
+                    "food_name": clean_name,
+                    "unit_name": unit,
+                    "quantity": qty,
+                    "kcal": kcal,
+                    "input_method": "custom",
+                }
+            ).execute()
+            st.session_state["msg"] = f"Saved your own meal: {clean_name} (Custom)."
+            for k in ("cm_name", "cm_cat", "cm_qty", "cm_basis"):
+                st.session_state.pop(k, None)
+            st.rerun()
+        except Exception as e:
+            st.error("Save failed.")
+            st.code(str(e))
+
+
 def fetch_diary_range(client, start_iso):
     """Read all diary rows from start_iso, in pages, so none are dropped."""
     rows, offset, size = [], 0, 1000
@@ -387,10 +496,10 @@ TAG_COLORS = {
     "Travel": "#3FA7D6", "Ate out": "#E4572E", "Unwell": "#D1495B", "Untagged": "#B8C0C8",
 }
 METHOD_COLORS = {
-    "search": "#4C6EF5", "voice": "#0F9D8A", "photo": "#E8590C",
-    "recent": "#868E96", "not recorded": "#CED4DA",
+    "Search": "#4C6EF5", "Voice": "#0F9D8A", "Photo": "#E8590C",
+    "Custom": "#9C36B5", "Older entries": "#CED4DA",
 }
-QUALITY_COLORS = {"IFCT-checked": "#2F9E44", "Estimated": "#F59F00", "Not in food list": "#ADB5BD"}
+QUALITY_COLORS = {"Checked": "#2F9E44", "Estimated": "#F59F00", "Custom meals": "#9C36B5", "Not in food list": "#ADB5BD"}
 
 
 def _card(label, value, sub="", accent=PRIMARY):
@@ -498,10 +607,12 @@ def render_insights(client, today_date):
 
     foods = load_all_foods(client)
     ver = df["food_name"].map(lambda n: foods.get(n, {}).get("verified"))
+    is_custom = df["input_method"] == "custom"
     kcal_total = float(df["kcal"].sum()) or 1.0
-    kcal_ver = float(df.loc[ver == True, "kcal"].sum())  # noqa: E712
-    kcal_unk = float(df.loc[ver.isna(), "kcal"].sum())
-    kcal_est = kcal_total - kcal_ver - kcal_unk
+    kcal_cus = float(df.loc[is_custom, "kcal"].sum())
+    kcal_ver = float(df.loc[(ver == True) & ~is_custom, "kcal"].sum())  # noqa: E712
+    kcal_unk = float(df.loc[ver.isna() & ~is_custom, "kcal"].sum())
+    kcal_est = kcal_total - kcal_ver - kcal_unk - kcal_cus
 
     avg_day = round(daily.mean())
     wk_mask = logged["date"].dt.dayofweek >= 5
@@ -544,14 +655,19 @@ def render_insights(client, today_date):
     )
 
     # ---------- Data quality (always shown) ----------
-    _head("Data quality", "How much of this diary rests on checked values.")
-    mc = df["input_method"].fillna("not recorded").value_counts()
+    _head("Data quality", "How the entries were added, and how much rests on checked values.")
+    mc = (
+        df["input_method"]
+        .map({"search": "Search", "voice": "Voice", "photo": "Photo", "custom": "Custom"})
+        .fillna("Older entries")
+        .value_counts()
+    )
     mdf = pd.DataFrame({"label": mc.index, "value": mc.values})
     mdf["pct"] = (mdf["value"] / mdf["value"].sum() * 100).round()
     qdf = pd.DataFrame(
         {
-            "label": ["IFCT-checked", "Estimated", "Not in food list"],
-            "value": [kcal_ver, kcal_est, kcal_unk],
+            "label": ["Checked", "Estimated", "Custom meals", "Not in food list"],
+            "value": [kcal_ver, kcal_est, kcal_cus, kcal_unk],
         }
     )
     qdf = qdf[qdf["value"] > 0]
@@ -565,8 +681,10 @@ def render_insights(client, today_date):
         st.altair_chart(_donut(alt, qdf, QUALITY_COLORS, "Value type"))
     st.caption(
         "Voice and photo entries are estimates. Checked means the food's "
-        "calories come from IFCT 2017, using today's food list. Portion "
-        "sizes are always your own entry."
+        "calories come from India's national food tables (IFCT 2017), using "
+        "today's food list. Custom meals use your own calories or a rough "
+        "estimate by food type, not the food table. Portion sizes are always "
+        "your own entry. Older entries were saved before the source was recorded."
     )
 
     if days_logged < 7:
@@ -659,7 +777,7 @@ def render_insights(client, today_date):
         st.altair_chart(_finish(wb, 200))
 
     # ---------- Top foods ----------
-    _head("Top 10 foods", "Most often logged. Green bars are IFCT-checked, amber are estimated.")
+    _head("Top 10 foods", "Most often logged. Green bars are checked values, amber are estimates, purple are custom meals.")
     top = (
         df.groupby("food_name")
         .agg(Times=("kcal", "size"), Total=("kcal", "sum"))
@@ -669,8 +787,10 @@ def render_insights(client, today_date):
         .rename(columns={"food_name": "Food"})
     )
     top["Total"] = top["Total"].round()
+    custom_names = set(df.loc[is_custom, "food_name"])
     top["Status"] = top["Food"].map(
-        lambda n: "IFCT-checked" if foods.get(n, {}).get("verified") is True else "Estimated"
+        lambda n: "Custom" if n in custom_names
+        else ("Checked" if foods.get(n, {}).get("verified") is True else "Estimated")
     )
     tb = (
         alt.Chart(top)
@@ -678,7 +798,7 @@ def render_insights(client, today_date):
         .encode(
             y=alt.Y("Food:N", sort="-x", title=None),
             x=alt.X("Times:Q", title="Times logged"),
-            color=alt.Color("Status:N", scale=_scale({"IFCT-checked": "#2F9E44", "Estimated": "#F59F00"}), legend=alt.Legend(title=None)),
+            color=alt.Color("Status:N", scale=_scale({"Checked": "#2F9E44", "Estimated": "#F59F00", "Custom": "#9C36B5"}), legend=alt.Legend(title=None)),
             tooltip=["Food", "Times", alt.Tooltip("Total:Q", title="Total kcal")],
         )
     )
@@ -769,7 +889,7 @@ if st.session_state.get("user"):
     try:
         week = (
             sb.table("diary_entries")
-            .select("id, entry_date, meal, food_name, unit_name, quantity, kcal")
+            .select("id, entry_date, meal, food_name, unit_name, quantity, kcal, input_method")
             .gte("entry_date", week_start)
             .order("created_at", desc=True)
             .execute()
@@ -874,6 +994,21 @@ if st.session_state.get("user"):
             r1.write(f"{e['food_name']}, {e['quantity']:g} x {e['unit_name']}")
             if r2.button("Add again", key=f"re_{i}"):
                 try:
+                    if e.get("input_method") == "custom":
+                        sb.table("diary_entries").insert(
+                            {
+                                "user_id": user.id,
+                                "entry_date": today,
+                                "meal": re_meal,
+                                "food_name": e["food_name"],
+                                "unit_name": e["unit_name"],
+                                "quantity": e["quantity"],
+                                "kcal": e["kcal"],
+                                "input_method": "custom",
+                            }
+                        ).execute()
+                        st.session_state["msg"] = f"Added again: {e['food_name']}."
+                        st.rerun()
                     f = (
                         sb.table("foods")
                         .select("name, unit_name, kcal_per_unit")
@@ -894,7 +1029,10 @@ if st.session_state.get("user"):
                                 "unit_name": f["unit_name"],
                                 "quantity": e["quantity"],
                                 "kcal": round(e["quantity"] * f["kcal_per_unit"], 1),
-                                "input_method": "recent",
+                                # keep the original source of this meal
+                                "input_method": e.get("input_method")
+                                if e.get("input_method") in ("search", "voice", "photo")
+                                else None,
                             }
                         ).execute()
                         st.session_state["msg"] = f"Added again: {f['name']}."
@@ -1062,7 +1200,7 @@ if st.session_state.get("user"):
             foods = good
 
     if not foods:
-        st.info("No match. Try another spelling.")
+        st.info("No match. Try another spelling, or add your own meal below.")
     else:
         by_name = {f["name"]: f for f in foods}
         names = list(by_name.keys())
@@ -1111,6 +1249,10 @@ if st.session_state.get("user"):
                 except Exception as e:
                     st.error("Save failed.")
                     st.code(str(e))
+
+    # ----- Add your own meal -----
+    with st.expander("Can't find your food? Add your own meal"):
+        render_custom_meal(sb, user, today)
 
     # ----- Last 7 days -----
     st.subheader("Last 7 days")
