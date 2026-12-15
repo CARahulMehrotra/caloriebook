@@ -237,8 +237,8 @@ def render_review(src, vn, items, foods_all, sb, user, today):
             "Voice can make mistakes. Fix any food, quantity or meal."
         )
     st.caption(
-        "Items with no match start on Skip. Pick the food yourself, or leave "
-        "it skipped."
+        "Untick \"Add this item\" to leave an item out. Items with no match "
+        "start unticked. Tick them and pick the food yourself, or leave them out."
     )
 
     photo_meal = None
@@ -257,6 +257,13 @@ def render_review(src, vn, items, foods_all, sb, user, today):
         st.caption(("You said: " if not single else "Looks like: ") + it["heard"])
         if it["food"] is None:
             st.caption("No match in the food list.")
+        keep = st.checkbox(
+            "Add this item",
+            value=it["food"] is not None,
+            key=f"r_keep_{pid}_{i}",
+        )
+        if not keep:
+            continue
         idx = options.index(it["food"]) if it["food"] else 0
         pick = st.selectbox("Food", options, index=idx, key=f"r_food_{pid}_{i}")
         if pick == SKIP:
@@ -313,8 +320,19 @@ def render_review(src, vn, items, foods_all, sb, user, today):
         )
 
     st.divider()
+    if to_save:
+        st.write(
+            f"**Selected: {len(to_save)} item(s), about "
+            f"{round(sum(x['kcal'] for x in to_save))} kcal**"
+        )
+    else:
+        st.write("**No items selected.**")
     b1, b2 = st.columns(2)
-    if b1.button("Save all", disabled=not to_save, key=f"r_save_{pid}"):
+    if b1.button(
+        f"Save selected ({len(to_save)})",
+        disabled=not to_save,
+        key=f"r_save_{pid}",
+    ):
         try:
             sb.table("diary_entries").insert(to_save).execute()
             st.session_state["msg"] = f"Saved {len(to_save)} item(s) from {src}."
