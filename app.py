@@ -368,10 +368,84 @@ def fetch_diary_range(client, start_iso):
         offset += size
 
 
+CB_CSS = """
+<style>
+.cb-card{background:rgba(128,128,128,.08);border:1px solid rgba(128,128,128,.22);
+border-radius:14px;padding:14px 16px;margin-bottom:10px;}
+.cb-l{font-size:.74rem;opacity:.7;text-transform:uppercase;letter-spacing:.05em;}
+.cb-v{font-size:1.85rem;font-weight:700;line-height:1.25;}
+.cb-s{font-size:.8rem;opacity:.7;}
+.cb-h{font-size:1.1rem;font-weight:650;margin:22px 0 0 0;}
+.cb-c{font-size:.82rem;opacity:.65;margin:0 0 6px 0;}
+</style>
+"""
+DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+PRIMARY = "#0F9D8A"
+MEAL_COLORS = {"Breakfast": "#F4B400", "Lunch": "#0F9D8A", "Dinner": "#4C6EF5", "Snack": "#E8590C"}
+TAG_COLORS = {
+    "Normal": "#6C8EAD", "Fasting": "#8E6BBF", "Festival or party": "#F2A541",
+    "Travel": "#3FA7D6", "Ate out": "#E4572E", "Unwell": "#D1495B", "Untagged": "#B8C0C8",
+}
+METHOD_COLORS = {
+    "search": "#4C6EF5", "voice": "#0F9D8A", "photo": "#E8590C",
+    "recent": "#868E96", "not recorded": "#CED4DA",
+}
+QUALITY_COLORS = {"IFCT-checked": "#2F9E44", "Estimated": "#F59F00", "Not in food list": "#ADB5BD"}
+
+
+def _card(label, value, sub="", accent=PRIMARY):
+    import html as _h
+
+    return (
+        f'<div class="cb-card" style="border-left:6px solid {accent}">'
+        f'<div class="cb-l">{_h.escape(str(label))}</div>'
+        f'<div class="cb-v">{_h.escape(str(value))}</div>'
+        f'<div class="cb-s">{_h.escape(str(sub))}</div></div>'
+    )
+
+
+def _head(title, caption=""):
+    st.markdown(f'<div class="cb-h">{title}</div>', unsafe_allow_html=True)
+    if caption:
+        st.markdown(f'<div class="cb-c">{caption}</div>', unsafe_allow_html=True)
+
+
+def _finish(chart, height):
+    return (
+        chart.properties(width="container", height=height)
+        .configure_view(strokeWidth=0)
+        .configure_axis(
+            labelFontSize=11, titleFontSize=11,
+            gridColor="#88888822", domainColor="#88888855", tickColor="#88888855",
+        )
+        .configure_legend(labelFontSize=11, titleFontSize=11, orient="bottom")
+    )
+
+
+def _scale(colors):
+    import altair as alt
+
+    return alt.Scale(domain=list(colors.keys()), range=list(colors.values()))
+
+
+def _donut(alt, data, colors, title):
+    ch = (
+        alt.Chart(data)
+        .mark_arc(innerRadius=52, outerRadius=95)
+        .encode(
+            theta=alt.Theta("value:Q"),
+            color=alt.Color("label:N", scale=_scale(colors), legend=alt.Legend(title=None)),
+            tooltip=[alt.Tooltip("label:N", title=title), alt.Tooltip("pct:Q", title="Share %")],
+        )
+    )
+    return _finish(ch, 230)
+
+
 def render_insights(client, today_date):
+    import altair as alt
     import pandas as pd
 
-    st.subheader("Insights")
+    st.markdown(CB_CSS, unsafe_allow_html=True)
     choice = st.radio(
         "Period",
         ["Last 7 days", "Last 30 days", "Last 90 days"],
@@ -399,131 +473,257 @@ def render_insights(client, today_date):
     except Exception:
         tag_rows = []
 
-    st.caption(
-        "These figures show only what you logged. Days or meals you skipped "
-        "are not counted, so this is logged calories, not total intake. "
-        "Calories are approximate. This is a diary, not advice."
-    )
-
     if not rows:
         st.info("Nothing logged in this period yet.")
         return
 
+    # ---------- Prepare data ----------
     df = pd.DataFrame(rows)
     df["kcal"] = pd.to_numeric(df["kcal"])
     df["date"] = pd.to_datetime(df["entry_date"])
     daily = df.groupby("date")["kcal"].sum()
     days_logged = len(daily)
 
-    # 1. Days logged
-    st.metric("Days logged", f"{days_logged} of {n_days}")
+    tmap = {r["day"]: r["tag"] for r in tag_rows}
+    full = pd.date_range(start, today_date)
+    dfull = pd.DataFrame({"date": full})
+    dfull["kcal"] = dfull["date"].map(daily)
+    dfull["tag"] = dfull["date"].dt.strftime("%Y-%m-%d").map(lambda d: tmap.get(d, "Untagged"))
+    dfull["ma7"] = dfull["kcal"].rolling(7, min_periods=3).mean()
+    dfull["dow"] = dfull["date"].dt.dayofweek.map(lambda i: DOW[i])
+    dfull["week"] = dfull["date"] - pd.to_timedelta(dfull["date"].dt.dayofweek, unit="D")
+    dfull["week_label"] = dfull["week"].dt.strftime("%d %b")
+    logged = dfull.dropna(subset=["kcal"]).copy()
+    logged["kcal"] = logged["kcal"].round()
 
-    # 2. Data quality
-    st.markdown("**Data quality**")
     foods = load_all_foods(client)
     ver = df["food_name"].map(lambda n: foods.get(n, {}).get("verified"))
-    kcal_total = df["kcal"].sum()
-    kcal_ver = df.loc[ver == True, "kcal"].sum()  # noqa: E712
-    kcal_unk = df.loc[ver.isna(), "kcal"].sum()
-    st.write(
-        f"- {round(kcal_ver / kcal_total * 100)}% of logged calories come from "
-        f"foods whose value is checked against IFCT 2017."
-    )
-    st.write(
-        f"- {round((kcal_total - kcal_ver - kcal_unk) / kcal_total * 100)}% "
-        "come from foods with estimated values."
-    )
-    if kcal_unk > 0:
-        st.write(
-            f"- {round(kcal_unk / kcal_total * 100)}% are for foods no longer "
-            "in the food list."
-        )
-    method = df["input_method"].fillna("not recorded")
-    mc = method.value_counts()
-    st.write(
-        "- Entries by input: "
-        + ", ".join(f"{k} {round(v / len(df) * 100)}%" for k, v in mc.items())
-        + ". Voice and photo entries are estimates."
-    )
+    kcal_total = float(df["kcal"].sum()) or 1.0
+    kcal_ver = float(df.loc[ver == True, "kcal"].sum())  # noqa: E712
+    kcal_unk = float(df.loc[ver.isna(), "kcal"].sum())
+    kcal_est = kcal_total - kcal_ver - kcal_unk
+
+    avg_day = round(daily.mean())
+    wk_mask = logged["date"].dt.dayofweek >= 5
+    wkend_avg = logged.loc[wk_mask, "kcal"].mean()
+    wkday_avg = logged.loc[~wk_mask, "kcal"].mean()
+    top_counts = df["food_name"].value_counts()
+
+    # ---------- Header ----------
     st.caption(
-        "Checked status is as of today's food list. Quantities are what you "
-        "entered. Even checked foods depend on the portion size you chose."
+        "Shows only what you logged. Skipped days and meals are not counted, "
+        "so these are logged calories, not total intake. Calories are "
+        "approximate. This is a diary, not advice."
+    )
+
+    # ---------- KPI cards ----------
+    k1, k2 = st.columns(2)
+    k1.markdown(
+        _card("Days logged", f"{days_logged} of {n_days}",
+              f"{round(days_logged / n_days * 100)}% of days", PRIMARY),
+        unsafe_allow_html=True,
+    )
+    k2.markdown(
+        _card("Average per logged day", f"{avg_day} kcal", "logged calories", "#4C6EF5"),
+        unsafe_allow_html=True,
+    )
+    k3, k4 = st.columns(2)
+    if pd.notna(wkend_avg) and pd.notna(wkday_avg):
+        diff = round(wkend_avg - wkday_avg)
+        k3.markdown(
+            _card("Weekend vs weekday", f"{diff:+d} kcal",
+                  f"weekend {round(wkend_avg)} / weekday {round(wkday_avg)}", "#E8590C"),
+            unsafe_allow_html=True,
+        )
+    else:
+        k3.markdown(_card("Weekend vs weekday", "n/a", "needs both in this period", "#E8590C"),
+                    unsafe_allow_html=True)
+    k4.markdown(
+        _card("Most logged food", top_counts.index[0], f"{int(top_counts.iloc[0])} times", "#F4B400"),
+        unsafe_allow_html=True,
+    )
+
+    # ---------- Data quality (always shown) ----------
+    _head("Data quality", "How much of this diary rests on checked values.")
+    mc = df["input_method"].fillna("not recorded").value_counts()
+    mdf = pd.DataFrame({"label": mc.index, "value": mc.values})
+    mdf["pct"] = (mdf["value"] / mdf["value"].sum() * 100).round()
+    qdf = pd.DataFrame(
+        {
+            "label": ["IFCT-checked", "Estimated", "Not in food list"],
+            "value": [kcal_ver, kcal_est, kcal_unk],
+        }
+    )
+    qdf = qdf[qdf["value"] > 0]
+    qdf["pct"] = (qdf["value"] / qdf["value"].sum() * 100).round()
+    d1, d2 = st.columns(2)
+    with d1:
+        st.markdown("**How entries were added**")
+        st.altair_chart(_donut(alt, mdf, METHOD_COLORS, "Input"))
+    with d2:
+        st.markdown("**Calories by value type**")
+        st.altair_chart(_donut(alt, qdf, QUALITY_COLORS, "Value type"))
+    st.caption(
+        "Voice and photo entries are estimates. Checked means the food's "
+        "calories come from IFCT 2017, using today's food list. Portion "
+        "sizes are always your own entry."
     )
 
     if days_logged < 7:
-        st.info(
-            "Log a few more days to see patterns. Charts need at least 7 "
-            "logged days."
-        )
+        st.info("Log a few more days to see patterns. Charts need at least 7 logged days.")
         return
 
-    # 3. Daily line
-    st.markdown("**Daily calories (logged)**")
-    full = pd.date_range(start, today_date)
-    st.line_chart(daily.reindex(full).rename("kcal"))
-    st.caption("Gaps are days with nothing logged.")
+    # ---------- Daily trend ----------
+    _head("Daily calories", "Each dot is a logged day, coloured by day tag. Dashed line is the 7-day average.")
+    tip = [
+        alt.Tooltip("date:T", title="Date", format="%a %d %b"),
+        alt.Tooltip("kcal:Q", title="Logged kcal", format=".0f"),
+        alt.Tooltip("tag:N", title="Day tag"),
+    ]
+    base = alt.Chart(dfull).encode(x=alt.X("date:T", title=None, axis=alt.Axis(format="%d %b", labelAngle=0)))
+    area = base.mark_area(opacity=0.14, color=PRIMARY).encode(y=alt.Y("kcal:Q", title="kcal"))
+    line = base.mark_line(color=PRIMARY, strokeWidth=1.5).encode(y="kcal:Q")
+    ma = base.mark_line(color="#868E96", strokeDash=[5, 4], strokeWidth=2).encode(y="ma7:Q")
+    pts = (
+        alt.Chart(logged)
+        .mark_circle(size=70, opacity=0.95)
+        .encode(
+            x="date:T", y="kcal:Q",
+            color=alt.Color("tag:N", scale=_scale(TAG_COLORS), legend=alt.Legend(title="Day tag")),
+            tooltip=tip,
+        )
+    )
+    st.altair_chart(_finish(area + line + ma + pts, 290))
 
-    # 4. Average by meal
-    st.markdown("**Average by meal**")
+    # ---------- Calendar heatmap ----------
+    _head("Logging calendar", "Darker means more logged calories. Grey means nothing logged.")
+    weeks = list(dict.fromkeys(dfull["week_label"]))
+    heat = (
+        alt.Chart(dfull)
+        .mark_rect(cornerRadius=3, stroke="#88888833", strokeWidth=1)
+        .encode(
+            x=alt.X("week_label:O", sort=weeks, title="Week starting", axis=alt.Axis(labelAngle=-45)),
+            y=alt.Y("dow:O", sort=DOW, title=None),
+            color=alt.condition(
+                "isValid(datum.kcal)",
+                alt.Color("kcal:Q", scale=alt.Scale(scheme="tealblues"), legend=alt.Legend(title="kcal")),
+                alt.value("#E3E7EA"),
+            ),
+            tooltip=tip,
+        )
+    )
+    st.altair_chart(_finish(heat, 200))
+
+    # ---------- Meal + weekday ----------
     pm = df.groupby(["date", "meal"])["kcal"].sum().reset_index()
-    out = []
+    mrows = []
     for m in MEALS:
         sub = pm[pm["meal"] == m]
         if len(sub):
-            out.append(
-                {"Meal": m, "Average kcal": round(sub["kcal"].mean()), "Days logged": len(sub)}
+            mrows.append({"Meal": m, "Average kcal": round(sub["kcal"].mean()), "Days": len(sub)})
+    mealdf = pd.DataFrame(mrows)
+
+    wd = logged.groupby("dow")["kcal"].agg(["mean", "count"]).reindex(DOW).reset_index()
+    wd.columns = ["Day", "Average kcal", "Days"]
+    wd = wd.dropna()
+    wd["Average kcal"] = wd["Average kcal"].round()
+    wd["Type"] = wd["Day"].map(lambda d: "Weekend" if d in ("Sat", "Sun") else "Weekday")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        _head("Average by meal", "Over the days that meal was logged.")
+        bars = (
+            alt.Chart(mealdf)
+            .mark_bar(cornerRadiusEnd=5)
+            .encode(
+                y=alt.Y("Meal:N", sort=MEALS, title=None),
+                x=alt.X("Average kcal:Q", title="kcal"),
+                color=alt.Color("Meal:N", scale=_scale(MEAL_COLORS), legend=None),
+                tooltip=["Meal", "Average kcal", "Days"],
             )
-    if out:
-        mdf = pd.DataFrame(out)
-        st.bar_chart(mdf.set_index("Meal")["Average kcal"])
-        st.dataframe(mdf, hide_index=True)
-    st.caption("Averaged over the days that meal was logged.")
+        )
+        labels = bars.mark_text(align="left", dx=4, fontSize=11).encode(text="Average kcal:Q")
+        st.altair_chart(_finish(bars + labels, 200))
+    with c2:
+        _head("Average by weekday", "Weekends in orange.")
+        wb = (
+            alt.Chart(wd)
+            .mark_bar(cornerRadiusEnd=5)
+            .encode(
+                x=alt.X("Day:N", sort=DOW, title=None, axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("Average kcal:Q", title="kcal"),
+                color=alt.Color("Type:N", scale=alt.Scale(domain=["Weekday", "Weekend"], range=["#4C6EF5", "#E8590C"]), legend=None),
+                tooltip=["Day", "Average kcal", "Days"],
+            )
+        )
+        st.altair_chart(_finish(wb, 200))
 
-    # 5. Weekday vs weekend
-    st.markdown("**Weekday vs weekend**")
-    dd = daily.reset_index()
-    dd["Type"] = dd["date"].dt.weekday.map(lambda w: "Weekend" if w >= 5 else "Weekday")
-    wk = dd.groupby("Type")["kcal"].agg(["mean", "count"]).reset_index()
-    wk.columns = ["Type", "Average kcal", "Days logged"]
-    wk["Average kcal"] = wk["Average kcal"].round()
-    st.dataframe(wk, hide_index=True)
-
-    # 6. Top foods
-    st.markdown("**Top 10 foods**")
+    # ---------- Top foods ----------
+    _head("Top 10 foods", "Most often logged. Green bars are IFCT-checked, amber are estimated.")
     top = (
         df.groupby("food_name")
-        .agg(Times=("kcal", "size"), Total_kcal=("kcal", "sum"))
-        .sort_values(["Times", "Total_kcal"], ascending=False)
+        .agg(Times=("kcal", "size"), Total=("kcal", "sum"))
+        .sort_values(["Times", "Total"], ascending=False)
         .head(10)
         .reset_index()
+        .rename(columns={"food_name": "Food"})
     )
-    top.columns = ["Food", "Times logged", "Total kcal"]
-    top["Total kcal"] = top["Total kcal"].round()
-    st.dataframe(top, hide_index=True)
-
-    # 7. By day tag
-    st.markdown("**By day tag**")
-    tmap = {r["day"]: r["tag"] for r in tag_rows}
-    dd["Tag"] = dd["date"].dt.strftime("%Y-%m-%d").map(lambda d: tmap.get(d, "Untagged"))
-    tg = dd.groupby("Tag")["kcal"].agg(["count", "mean"]).reset_index()
-    tg.columns = ["Tag", "Days", "Average kcal"]
-    tg["Average kcal"] = tg["Average kcal"].round()
-    st.dataframe(tg, hide_index=True)
-    st.caption(
-        "Tags are optional, so many days are untagged. With few days per "
-        "tag, treat these averages as rough."
+    top["Total"] = top["Total"].round()
+    top["Status"] = top["Food"].map(
+        lambda n: "IFCT-checked" if foods.get(n, {}).get("verified") is True else "Estimated"
     )
+    tb = (
+        alt.Chart(top)
+        .mark_bar(cornerRadiusEnd=5)
+        .encode(
+            y=alt.Y("Food:N", sort="-x", title=None),
+            x=alt.X("Times:Q", title="Times logged"),
+            color=alt.Color("Status:N", scale=_scale({"IFCT-checked": "#2F9E44", "Estimated": "#F59F00"}), legend=alt.Legend(title=None)),
+            tooltip=["Food", "Times", alt.Tooltip("Total:Q", title="Total kcal")],
+        )
+    )
+    st.altair_chart(_finish(tb, 330))
 
-    # 8. When you log
-    st.markdown("**When entries were logged**")
+    # ---------- Day tags + hours ----------
+    has_tags = (logged["tag"] != "Untagged").any()
     ts = pd.to_datetime(df["created_at"], utc=True).dt.tz_convert("Asia/Kolkata")
     ev = ts.dt.floor("min").drop_duplicates()
     hrs = ev.dt.hour.value_counts().reindex(range(24), fill_value=0).sort_index()
-    st.bar_chart(hrs.rename("Times logged"))
-    st.caption(
-        "Hour of day (India time) when you added entries. This is when you "
-        "logged, not when you ate."
-    )
+    hdf = pd.DataFrame({"Hour": hrs.index, "Times": hrs.values})
+
+    e1, e2 = st.columns(2)
+    with e1:
+        _head("By day tag", "Average logged kcal per tagged day.")
+        if has_tags:
+            tg = logged.groupby("tag")["kcal"].agg(["mean", "count"]).reset_index()
+            tg.columns = ["Tag", "Average kcal", "Days"]
+            tg["Average kcal"] = tg["Average kcal"].round()
+            tgc = (
+                alt.Chart(tg)
+                .mark_bar(cornerRadiusEnd=5)
+                .encode(
+                    y=alt.Y("Tag:N", sort="-x", title=None),
+                    x=alt.X("Average kcal:Q", title="kcal"),
+                    color=alt.Color("Tag:N", scale=_scale(TAG_COLORS), legend=None),
+                    tooltip=["Tag", "Average kcal", "Days"],
+                )
+            )
+            st.altair_chart(_finish(tgc, 230))
+            st.caption("Tags are optional. With few days per tag, treat averages as rough.")
+        else:
+            st.info("No day tags yet. Pick one under Today on the Diary screen.")
+    with e2:
+        _head("When entries were logged", "India time. This is when you logged, not when you ate.")
+        hb = (
+            alt.Chart(hdf)
+            .mark_bar(cornerRadiusEnd=3, color=PRIMARY)
+            .encode(
+                x=alt.X("Hour:O", title="Hour of day", axis=alt.Axis(labelAngle=0, labelOverlap=True)),
+                y=alt.Y("Times:Q", title="Times"),
+                tooltip=["Hour", "Times"],
+            )
+        )
+        st.altair_chart(_finish(hb, 230))
 
 
 sb = get_client()
@@ -559,6 +759,7 @@ if st.session_state.get("user"):
         horizontal=True,
         key="view_mode",
         label_visibility="collapsed",
+        format_func=lambda x: {"Diary": "📔 Diary", "Insights": "📊 Insights"}[x],
     )
     if view_mode == "Insights":
         render_insights(sb, today_date)
