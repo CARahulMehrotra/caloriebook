@@ -806,7 +806,7 @@ def render_insights(client, today_date):
 
     # ---------- Day tags + hours ----------
     has_tags = (logged["tag"] != "Untagged").any()
-    ts = pd.to_datetime(df["created_at"], utc=True).dt.tz_convert("Asia/Kolkata")
+    ts = pd.to_datetime(df["created_at"], utc=True, format="ISO8601").dt.tz_convert("Asia/Kolkata")
     ev = ts.dt.floor("min").drop_duplicates()
     hrs = ev.dt.hour.value_counts().reindex(range(24), fill_value=0).sort_index()
     hdf = pd.DataFrame({"Hour": hrs.index, "Times": hrs.values})
