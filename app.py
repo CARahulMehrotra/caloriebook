@@ -1189,14 +1189,32 @@ if st.session_state.get("user"):
     if st.session_state.get("msg"):
         st.success(st.session_state.pop("msg"))
 
-    view_mode = st.radio(
+    # Menu order: Profile, Diary, Insights. New users (no saved profile) land on Profile.
+    if "view_mode" not in st.session_state:
+        try:
+            has_profile = sb.table("profiles").select("user_id").eq("user_id", user.id).execute().data
+            st.session_state["view_mode"] = "Diary" if has_profile else "Profile"
+        except Exception:
+            st.session_state["view_mode"] = "Diary"
+        st.session_state["_last_view"] = st.session_state["view_mode"]
+
+    def _keep_view():
+        v = st.session_state.get("view_mode")
+        if v is None:  # tapping the selected pill again would clear it
+            st.session_state["view_mode"] = st.session_state.get("_last_view", "Diary")
+        else:
+            st.session_state["_last_view"] = v
+
+    picked = st.segmented_control(
         "View",
-        ["Diary", "Insights", "Profile"],
-        horizontal=True,
+        ["Profile", "Diary", "Insights"],
+        selection_mode="single",
         key="view_mode",
+        on_change=_keep_view,
         label_visibility="collapsed",
-        format_func=lambda x: {"Diary": "📔 Diary", "Insights": "📊 Insights", "Profile": "👤 Profile"}[x],
+        format_func=lambda x: {"Profile": "👤 Profile", "Diary": "📔 Diary", "Insights": "📊 Insights"}[x],
     )
+    view_mode = picked or st.session_state.get("_last_view", "Diary")
     if view_mode == "Insights":
         render_insights(sb, today_date)
         st.stop()
