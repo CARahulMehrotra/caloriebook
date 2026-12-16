@@ -37,13 +37,24 @@ COOKIE_NAME = "cb_rt"
 COOKIE_DAYS = 30
 
 
+def _embed_html(html, height):
+    """Run a small HTML/JS snippet in the browser. Never crashes the app."""
+    try:
+        if hasattr(st, "iframe"):
+            st.iframe(html, height=height)
+        else:
+            import streamlit.components.v1 as components
+
+            components.html(html, height=height)
+    except Exception:
+        pass
+
+
 def set_browser_cookie(value):
     """Save (or erase, if value is empty) the login token in this phone's browser."""
-    import streamlit.components.v1 as components
-
     age = COOKIE_DAYS * 24 * 3600 if value else 0
     val = json.dumps(value or "")
-    components.html(
+    _embed_html(
         "<script>"
         "var v=" + val + ";"
         "var s='" + COOKIE_NAME + "='+encodeURIComponent(v)+'; max-age=" + str(age)
@@ -51,7 +62,7 @@ def set_browser_cookie(value):
         "try{window.parent.document.cookie=s;}catch(e){}"
         "try{document.cookie=s;}catch(e){}"
         "</script>",
-        height=0,
+        1,
     )
 
 
@@ -73,8 +84,9 @@ def try_autologin(sb):
             st.session_state["remember"] = True
             st.session_state["_rt_written"] = None
             return
-    except Exception:
-        pass
+        st.session_state["_autologin_err"] = "no session returned"
+    except Exception as e:
+        st.session_state["_autologin_err"] = str(e)[:150]
     st.session_state["_clear_cookie"] = True  # token no longer works: erase it
 
 
@@ -101,6 +113,52 @@ def keep_session_fresh(sb):
         if has:
             set_browser_cookie(None)
     return True
+
+
+def render_debug():
+    """Hidden test panel. Open the app with ?debug=1 at the end of the link."""
+    try:
+        on = st.query_params.get("debug") == "1"
+    except Exception:
+        on = False
+    if not on:
+        return
+    with st.expander("Debug: remember me (no secrets, safe to screenshot)", expanded=True):
+        try:
+            names = sorted(st.context.cookies.keys())
+        except Exception as e:
+            names = ["error: " + str(e)[:80]]
+        try:
+            seen = bool(st.context.cookies.get(COOKIE_NAME))
+        except Exception:
+            seen = False
+        st.write(
+            {
+                "cookie names the server sees": names,
+                "saved login seen by server": seen,
+                "remember box ticked": bool(st.session_state.get("remember")),
+                "token written this session": st.session_state.get("_rt_written") is not None,
+                "auto-login tried": bool(st.session_state.get("no_autologin")),
+                "auto-login error": st.session_state.get("_autologin_err"),
+                "logged in": bool(st.session_state.get("user")),
+            }
+        )
+        _embed_html(
+            """<div id="o" style="font:12px monospace;white-space:pre-wrap"></div>
+<script>
+var out=[];
+function names(d){try{return d.cookie.split(';').map(function(x){return x.split('=')[0].trim()}).filter(Boolean).join(',')||'(none)'}catch(e){return 'blocked: '+e}}
+try{out.push('iframe origin: '+location.origin)}catch(e){}
+try{out.push('parent origin: '+window.parent.location.origin)}catch(e){out.push('parent origin: blocked')}
+try{window.parent.document.cookie='cb_test=1; max-age=600; path=/; SameSite=Lax; Secure'}catch(e){out.push('parent write error: '+e)}
+try{document.cookie='cb_test2=1; max-age=600; path=/; SameSite=Lax; Secure'}catch(e){out.push('iframe write error: '+e)}
+try{out.push('parent cookies: '+names(window.parent.document))}catch(e){out.push('parent cookies: blocked')}
+out.push('iframe cookies: '+names(document));
+out.push('cookies enabled: '+navigator.cookieEnabled);
+document.getElementById('o').innerText=out.join('\n');
+</script>""",
+            170,
+        )
 
 
 def get_client():
@@ -1239,6 +1297,7 @@ sb = get_client()
 try_autologin(sb)
 if st.session_state.pop("_clear_cookie", False):
     set_browser_cookie(None)
+render_debug()
 
 # ---------- Logged in ----------
 if st.session_state.get("user"):
