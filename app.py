@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import streamlit as st
-from supabase import create_client
+from supabase import ClientOptions, create_client
 
 st.set_page_config(page_title="CalorieBook", page_icon="🍛")
 st.title("🍛 CalorieBook")
@@ -32,12 +32,85 @@ TESTER_WARNING = (
 )
 
 
+# ---------- Remember me on this phone ----------
+COOKIE_NAME = "cb_rt"
+COOKIE_DAYS = 30
+
+
+def set_browser_cookie(value):
+    """Save (or erase, if value is empty) the login token in this phone's browser."""
+    import streamlit.components.v1 as components
+
+    age = COOKIE_DAYS * 24 * 3600 if value else 0
+    val = json.dumps(value or "")
+    components.html(
+        "<script>"
+        "var v=" + val + ";"
+        "var s='" + COOKIE_NAME + "='+encodeURIComponent(v)+'; max-age=" + str(age)
+        + "; path=/; SameSite=Lax; Secure';"
+        "try{window.parent.document.cookie=s;}catch(e){}"
+        "try{document.cookie=s;}catch(e){}"
+        "</script>",
+        height=0,
+    )
+
+
+def try_autologin(sb):
+    """Once per browser session: log in from the saved token, if there is one."""
+    if st.session_state.get("user") or st.session_state.get("no_autologin"):
+        return
+    st.session_state["no_autologin"] = True
+    try:
+        token = st.context.cookies.get(COOKIE_NAME)
+    except Exception:
+        token = None
+    if not token:
+        return
+    try:
+        res = sb.auth.refresh_session(token)
+        if res and res.session and res.user:
+            st.session_state.user = res.user
+            st.session_state["remember"] = True
+            st.session_state["_rt_written"] = None
+            return
+    except Exception:
+        pass
+    st.session_state["_clear_cookie"] = True  # token no longer works: erase it
+
+
+def keep_session_fresh(sb):
+    """Run on every screen when logged in. Refreshes an expired login and keeps
+    the saved token current. Returns False if the login is no longer valid."""
+    try:
+        sess = sb.auth.get_session()
+    except Exception:
+        return False
+    if sess is None:
+        return False
+    cur = sess.refresh_token
+    if st.session_state.get("remember"):
+        if cur and cur != st.session_state.get("_rt_written"):
+            set_browser_cookie(cur)
+            st.session_state["_rt_written"] = cur
+    elif not st.session_state.get("_cookie_checked"):
+        st.session_state["_cookie_checked"] = True
+        try:
+            has = bool(st.context.cookies.get(COOKIE_NAME))
+        except Exception:
+            has = False
+        if has:
+            set_browser_cookie(None)
+    return True
+
+
 def get_client():
     # One client per person. Never share a client between people,
     # or one person's login could leak to another.
     if "sb" not in st.session_state:
         st.session_state.sb = create_client(
-            st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"]
+            st.secrets["SUPABASE_URL"],
+            st.secrets["SUPABASE_KEY"],
+            options=ClientOptions(auto_refresh_token=False),
         )
     return st.session_state.sb
 
@@ -1163,10 +1236,19 @@ def render_insights(client, today_date):
 
 
 sb = get_client()
+try_autologin(sb)
+if st.session_state.pop("_clear_cookie", False):
+    set_browser_cookie(None)
 
 # ---------- Logged in ----------
 if st.session_state.get("user"):
     user = st.session_state.user
+    if not keep_session_fresh(sb):
+        st.session_state.clear()
+        st.session_state["no_autologin"] = True
+        st.session_state["_clear_cookie"] = True
+        st.session_state["login_notice"] = "Your login expired. Please log in again."
+        st.rerun()
     today_date = datetime.now(IST).date()
     today = today_date.isoformat()
     week_start = (today_date - timedelta(days=6)).isoformat()
@@ -1177,10 +1259,12 @@ if st.session_state.get("user"):
     top1.write("Logged in: " + user.email)
     if top2.button("Log out"):
         try:
-            sb.auth.sign_out()
+            sb.auth.sign_out({"scope": "local"})  # this phone only
         except Exception:
             pass
         st.session_state.clear()
+        st.session_state["no_autologin"] = True
+        st.session_state["_clear_cookie"] = True
         st.rerun()
 
     with st.expander("About this test version"):
@@ -1634,13 +1718,25 @@ if st.session_state.get("user"):
 
 # ---------- Logged out ----------
 st.warning(TESTER_WARNING)
+_notice = st.session_state.pop("login_notice", None)
+if _notice:
+    st.info(_notice)
 
 tab_login, tab_signup = st.tabs(["Log in", "Sign up"])
 
 with tab_login:
-    email = st.text_input("Email", key="login_email")
-    password = st.text_input("Password", type="password", key="login_password")
-    if st.button("Log in"):
+    with st.form("login_form"):
+        email = st.text_input("Email", key="login_email", autocomplete="username")
+        password = st.text_input(
+            "Password", type="password", key="login_password", autocomplete="current-password"
+        )
+        remember = st.checkbox(
+            "Remember me on this phone",
+            key="login_remember",
+            help="Only tick this on your own phone. Log out erases it.",
+        )
+        submitted = st.form_submit_button("Log in")
+    if submitted:
         if not email or not password:
             st.warning("Enter email and password.")
         else:
@@ -1649,6 +1745,8 @@ with tab_login:
                     {"email": email.strip(), "password": password}
                 )
                 st.session_state.user = res.user
+                st.session_state["remember"] = bool(remember)
+                st.session_state["_rt_written"] = None
                 st.rerun()
             except Exception as e:
                 st.error("Login failed.")
@@ -1656,9 +1754,10 @@ with tab_login:
 
 with tab_signup:
     st.caption("By creating an account you accept the test notice above.")
-    email2 = st.text_input("Email", key="signup_email")
+    email2 = st.text_input("Email", key="signup_email", autocomplete="username")
     password2 = st.text_input(
-        "Password (at least 6 characters)", type="password", key="signup_password"
+        "Password (at least 6 characters)", type="password", key="signup_password",
+        autocomplete="new-password",
     )
     adult = st.checkbox("I am 18 or older.", key="signup_adult")
     if st.button("Create account"):
