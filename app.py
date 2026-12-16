@@ -540,14 +540,14 @@ def _scale(colors):
 def _donut(alt, data, colors, title):
     ch = (
         alt.Chart(data)
-        .mark_arc(innerRadius=52, outerRadius=95)
+        .mark_arc(innerRadius=44, outerRadius=80)
         .encode(
             theta=alt.Theta("value:Q"),
-            color=alt.Color("label:N", scale=_scale(colors), legend=alt.Legend(title=None)),
+            color=alt.Color("label:N", scale=_scale(colors), legend=alt.Legend(title=None, columns=2, labelLimit=140)),
             tooltip=[alt.Tooltip("label:N", title=title), alt.Tooltip("pct:Q", title="Share %")],
         )
     )
-    return _finish(ch, 230)
+    return _finish(ch, 300)
 
 
 def render_insights(client, today_date):
@@ -707,11 +707,11 @@ def render_insights(client, today_date):
         .mark_circle(size=70, opacity=0.95)
         .encode(
             x="date:T", y="kcal:Q",
-            color=alt.Color("tag:N", scale=_scale(TAG_COLORS), legend=alt.Legend(title="Day tag")),
+            color=alt.Color("tag:N", scale=_scale(TAG_COLORS), legend=alt.Legend(title="Day tag", columns=3, labelLimit=140)),
             tooltip=tip,
         )
     )
-    st.altair_chart(_finish(area + line + ma + pts, 290))
+    st.altair_chart(_finish(area + line + ma + pts, 360))
 
     # ---------- Calendar heatmap ----------
     _head("Logging calendar", "Darker means more logged calories. Grey means nothing logged.")
@@ -730,7 +730,7 @@ def render_insights(client, today_date):
             tooltip=tip,
         )
     )
-    st.altair_chart(_finish(heat, 200))
+    st.altair_chart(_finish(heat, 400))
 
     # ---------- Meal + weekday ----------
     pm = df.groupby(["date", "meal"])["kcal"].sum().reset_index()
@@ -796,13 +796,13 @@ def render_insights(client, today_date):
         alt.Chart(top)
         .mark_bar(cornerRadiusEnd=5)
         .encode(
-            y=alt.Y("Food:N", sort="-x", title=None),
+            y=alt.Y("Food:N", sort="-x", title=None, axis=alt.Axis(labelOverlap=False, labelLimit=150)),
             x=alt.X("Times:Q", title="Times logged"),
-            color=alt.Color("Status:N", scale=_scale({"Checked": "#2F9E44", "Estimated": "#F59F00", "Custom": "#9C36B5"}), legend=alt.Legend(title=None)),
+            color=alt.Color("Status:N", scale=_scale({"Checked": "#2F9E44", "Estimated": "#F59F00", "Custom": "#9C36B5"}), legend=alt.Legend(title=None, columns=3)),
             tooltip=["Food", "Times", alt.Tooltip("Total:Q", title="Total kcal")],
         )
     )
-    st.altair_chart(_finish(tb, 330))
+    st.altair_chart(_finish(tb, 440))
 
     # ---------- Day tags + hours ----------
     has_tags = (logged["tag"] != "Untagged").any()
