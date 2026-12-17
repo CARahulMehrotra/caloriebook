@@ -71,17 +71,38 @@ def set_browser_cookie(value):
     )
 
 
+# Browser-side handover: the host strips cookies before they reach the app, so the
+# page itself reads the saved token and passes it once as ?rt=... The app uses it
+# at once (it can be used only once) and removes it from the address bar.
+HANDOVER_JS = (
+    "<script>(function(){try{"
+    "var m=document.cookie.match(/(?:^|; )" + COOKIE_NAME + "=([^;]*)/);"
+    "if(m&&m[1]&&location.search.indexOf('rt=')<0){"
+    "var u=new URL(location.href);"
+    "u.searchParams.set('rt',decodeURIComponent(m[1]));"
+    "location.replace(u.toString());}"
+    "}catch(e){}})();</script>"
+)
+
+
 def try_autologin(sb):
     """Once per browser session: log in from the saved token, if there is one."""
     if st.session_state.get("user") or st.session_state.get("no_autologin"):
         return
-    st.session_state["no_autologin"] = True
+    token = None
     try:
-        token = st.context.cookies.get(COOKIE_NAME)
+        token = st.query_params.get("rt")
     except Exception:
         token = None
     if not token:
+        # Ask the browser to hand over its saved token (does nothing if there is none).
+        _embed_html(HANDOVER_JS, 1)
         return
+    st.session_state["no_autologin"] = True
+    try:
+        del st.query_params["rt"]  # take the token out of the address bar
+    except Exception:
+        pass
     try:
         res = sb.auth.refresh_session(token)
         if res and res.session and res.user:
@@ -111,12 +132,7 @@ def keep_session_fresh(sb):
             st.session_state["_rt_written"] = cur
     elif not st.session_state.get("_cookie_checked"):
         st.session_state["_cookie_checked"] = True
-        try:
-            has = bool(st.context.cookies.get(COOKIE_NAME))
-        except Exception:
-            has = False
-        if has:
-            set_browser_cookie(None)
+        set_browser_cookie(None)  # logged in without "remember": erase any old saved token
     return True
 
 
