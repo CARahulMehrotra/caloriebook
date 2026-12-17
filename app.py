@@ -235,15 +235,63 @@ def guess_meal(now):
 def load_all_foods(client):
     """Whole food list, read once per login session. Dict: name -> row."""
     if "all_foods" not in st.session_state:
-        rows = (
-            client.table("foods")
-            .select("name, unit_name, unit_grams, kcal_per_unit, verified")
-            .order("name")
-            .execute()
-            .data
-        )
+        try:
+            rows = (
+                client.table("foods")
+                .select(
+                    "name, unit_name, unit_grams, kcal_per_unit, verified, "
+                    "protein_g, carb_g, fat_g, macro_status"
+                )
+                .order("name")
+                .execute()
+                .data
+            )
+        except Exception:
+            # macro columns missing: fall back, macros will show as not available
+            rows = (
+                client.table("foods")
+                .select("name, unit_name, unit_grams, kcal_per_unit, verified")
+                .order("name")
+                .execute()
+                .data
+            )
         st.session_state["all_foods"] = {r["name"]: r for r in rows}
     return st.session_state["all_foods"]
+
+
+def entry_macros(food_name, qty, input_method, foods):
+    """Protein, carbs, fat (g) and status for one diary entry, worked out when
+    shown: food table value per unit times quantity. None if not available
+    (custom meals, foods no longer in the list, or no macro values)."""
+    if input_method == "custom":
+        return None
+    f = foods.get(food_name)
+    if not f:
+        return None
+    p, c, fa = f.get("protein_g"), f.get("carb_g"), f.get("fat_g")
+    if p is None or c is None or fa is None:
+        return None
+    try:
+        q = float(qty)
+        return (float(p) * q, float(c) * q, float(fa) * q, f.get("macro_status") or "Estimated")
+    except (TypeError, ValueError):
+        return None
+
+
+def macro_totals(entries, foods):
+    tot = {"p": 0.0, "c": 0.0, "f": 0.0, "used": 0, "skipped": 0, "est": False}
+    for e in entries:
+        m = entry_macros(e["food_name"], e["quantity"], e.get("input_method"), foods)
+        if m is None:
+            tot["skipped"] += 1
+            continue
+        tot["p"] += m[0]
+        tot["c"] += m[1]
+        tot["f"] += m[2]
+        tot["used"] += 1
+        if m[3] != "Checked":
+            tot["est"] = True
+    return tot
 
 
 def food_list_text(all_foods):
@@ -976,6 +1024,7 @@ METHOD_COLORS = {
     "Search": "#4C6EF5", "Voice": "#0F9D8A", "Photo": "#E8590C",
     "Custom": "#9C36B5", "Older entries": "#CED4DA",
 }
+MACRO_COLORS = {"Protein": "#4C6EF5", "Carbs": "#F4B400", "Fat": "#E8590C"}
 QUALITY_COLORS = {"Checked": "#2F9E44", "Estimated": "#F59F00", "Custom meals": "#9C36B5", "Not in food list": "#ADB5BD"}
 
 
@@ -1163,6 +1212,54 @@ def render_insights(client, today_date):
         "estimate by food type, not the food table. Portion sizes are always "
         "your own entry. Older entries were saved before the source was recorded."
     )
+
+    # ---------- Macros ----------
+    _head("Macros", "Protein, carbs and fat from the food table, times the amount you logged.")
+    mac = df.loc[~is_custom].copy()
+    mq = pd.to_numeric(mac["quantity"], errors="coerce")
+    for col in ("protein_g", "carb_g", "fat_g"):
+        mac[col] = pd.to_numeric(
+            mac["food_name"].map(lambda n, c=col: foods.get(n, {}).get(c)), errors="coerce"
+        )
+    mac["mstatus"] = mac["food_name"].map(lambda n: foods.get(n, {}).get("macro_status"))
+    ok = mac[["protein_g", "carb_g", "fat_g"]].notna().all(axis=1) & mq.notna()
+    mac = mac[ok]
+    mq = mq[ok]
+    if len(mac) == 0:
+        st.info("No macro values for this period. Custom meals have none.")
+    else:
+        sp = float((mac["protein_g"] * mq).sum())
+        sc = float((mac["carb_g"] * mq).sum())
+        sf = float((mac["fat_g"] * mq).sum())
+        nd = max(1, mac["date"].nunique())
+        cov_kcal = float(mac["kcal"].sum())
+        chk_kcal = float(mac.loc[mac["mstatus"] == "Checked", "kcal"].sum())
+        cov_pct = round(cov_kcal / kcal_total * 100)
+        chk_pct = round(chk_kcal / cov_kcal * 100) if cov_kcal else 0
+        label = "Checked" if chk_pct == 100 else "Estimated"
+        g1, g2 = st.columns(2)
+        g1.markdown(_card("Protein per day", f"{round(sp / nd)} g", f"average. {label}", "#4C6EF5"),
+                    unsafe_allow_html=True)
+        g2.markdown(_card("Carbs per day", f"{round(sc / nd)} g", f"average. {label}", "#F4B400"),
+                    unsafe_allow_html=True)
+        g3, g4 = st.columns(2)
+        g3.markdown(_card("Fat per day", f"{round(sf / nd)} g", f"average. {label}", "#E8590C"),
+                    unsafe_allow_html=True)
+        g4.markdown(_card("Calories with macros", f"{cov_pct}%", "of logged calories", "#868E96"),
+                    unsafe_allow_html=True)
+        en = {"Protein": 4 * sp, "Carbs": 4 * sc, "Fat": 9 * sf}
+        etot = sum(en.values()) or 1.0
+        edf = pd.DataFrame({"label": list(en.keys()), "value": list(en.values())})
+        edf["pct"] = (edf["value"] / etot * 100).round()
+        st.markdown("**Share of calories from protein, carbs and fat**")
+        st.altair_chart(_donut(alt, edf, MACRO_COLORS, "Macro"))
+        st.caption(
+            f"{label}. {chk_pct}% of these calories come from Checked foods "
+            "(calculated from IFCT 2017 values). The rest are Estimated: the "
+            "calories were split using an assumed recipe, not measured. Averages are "
+            "over days that have macro values. Custom meals and foods no longer in "
+            "the food list have no macros, so they are left out."
+        )
 
     if days_logged < 7:
         st.info("Log a few more days to see patterns. Charts need at least 7 logged days.")
@@ -1433,6 +1530,29 @@ if st.session_state.get("user"):
     st.subheader("Today")
     total = sum(e["kcal"] for e in entries)
     st.metric("Total today (approx.)", f"{round(total)} kcal")
+    if entries:
+        try:
+            mt = macro_totals(entries, load_all_foods(sb))
+        except Exception:
+            mt = {"used": 0, "skipped": len(entries)}
+        if mt["used"] == 0:
+            st.caption("Macros: not available for today's entries (custom meals have none).")
+        else:
+            m_label = "Estimated" if mt["est"] else "Checked"
+            st.write(
+                f"**Macros today ({m_label}):** Protein {mt['p']:.0f} g, "
+                f"Carbs {mt['c']:.0f} g, Fat {mt['f']:.0f} g"
+            )
+            note = (
+                "Checked = calculated from IFCT 2017 food values. Estimated = calories "
+                "split using an assumed recipe. Neither is measured."
+            )
+            if mt["skipped"]:
+                note += (
+                    f" {mt['skipped']} item(s) not included (custom meals or foods "
+                    "with no macro values)."
+                )
+            st.caption(note)
 
     # ----- Day tag -----
     tag_key = f"day_tag_pick_{today}"
@@ -1694,7 +1814,8 @@ if st.session_state.get("user"):
     foods = []
     try:
         query = sb.table("foods").select(
-            "name, aliases, unit_name, unit_grams, kcal_per_unit, verified"
+            "name, aliases, unit_name, unit_grams, kcal_per_unit, verified, "
+            "protein_g, carb_g, fat_g, macro_status"
         )
         if clean:
             query = query.or_(f"name.ilike.%{clean}%,aliases.ilike.%{clean}%")
@@ -1739,6 +1860,13 @@ if st.session_state.get("user"):
             meal = st.selectbox("Meal", MEALS)
             kcal = round(qty * food["kcal_per_unit"], 1)
             st.write(f"**This entry: about {round(kcal)} kcal**")
+            if food.get("protein_g") is not None:
+                st.caption(
+                    f"Macros: protein {qty * food['protein_g']:.1f} g, "
+                    f"carbs {qty * food['carb_g']:.1f} g, "
+                    f"fat {qty * food['fat_g']:.1f} g "
+                    f"({food.get('macro_status') or 'Estimated'})."
+                )
 
             if st.button("Save to diary"):
                 try:
