@@ -989,7 +989,7 @@ def fetch_diary_range(client, start_iso):
     while True:
         page = (
             client.table("diary_entries")
-            .select("entry_date, meal, food_name, quantity, kcal, input_method, created_at")
+            .select("entry_date, meal, food_name, unit_name, quantity, kcal, input_method, created_at")
             .gte("entry_date", start_iso)
             .order("id")
             .range(offset, offset + size - 1)
@@ -1420,6 +1420,477 @@ def render_insights(client, today_date):
         st.altair_chart(_finish(hb, 230))
 
 
+# ---------- Report ----------
+REPORT_DISCLAIMER = (
+    "A food diary summary. Not medical advice. Calories and macros are approximate. "
+    "Checked means calculated from IFCT 2017 food values. Estimated means a starter "
+    "estimate or an assumed recipe. Accuracy was not measured against weighed meals. "
+    "No dietitian has reviewed this app. Only what was logged is shown: skipped days "
+    "and meals are not counted."
+)
+SOURCE_LABELS = {"search": "Search", "voice": "Voice", "photo": "Photo", "custom": "Custom"}
+
+
+def report_data(rows, tag_rows, foods, start, end):
+    """Everything the screen, the Excel file and the PDF need. None if no rows."""
+    import pandas as pd
+
+    if not rows:
+        return None
+    tmap = {r["day"]: r["tag"] for r in tag_rows}
+    recs = []
+    for r in rows:
+        im = r.get("input_method")
+        f = foods.get(r["food_name"])
+        if im == "custom":
+            vstat = "Custom"
+        elif f is None:
+            vstat = "Not in food list"
+        else:
+            vstat = "Checked" if f.get("verified") is True else "Estimated"
+        m = entry_macros(r["food_name"], r["quantity"], im, foods)
+        recs.append(
+            {
+                "Date": r["entry_date"],
+                "Meal": r["meal"],
+                "Food": r["food_name"],
+                "Unit": r.get("unit_name") or "",
+                "Quantity": float(r["quantity"]),
+                "kcal": float(r["kcal"]),
+                "Added by": SOURCE_LABELS.get(im, "Older entries"),
+                "Calorie value": vstat,
+                "Protein g": m[0] if m else None,
+                "Carbs g": m[1] if m else None,
+                "Fat g": m[2] if m else None,
+                "Macro value": m[3] if m else "Not available",
+            }
+        )
+    ent = pd.DataFrame(recs)
+    ent["Date"] = pd.to_datetime(ent["Date"])
+    ent["_m"] = ent["Meal"].map(lambda x: MEALS.index(x) if x in MEALS else 9)
+    ent = ent.sort_values(["Date", "_m"], kind="stable").drop(columns="_m").reset_index(drop=True)
+
+    def _sum(s):
+        return s.sum(min_count=1)
+
+    daily = (
+        ent.groupby("Date")
+        .agg(
+            Entries=("kcal", "size"),
+            kcal=("kcal", "sum"),
+            Protein=("Protein g", _sum),
+            Carbs=("Carbs g", _sum),
+            Fat=("Fat g", _sum),
+        )
+        .reset_index()
+    )
+    daily["Day"] = daily["Date"].dt.strftime("%a")
+    daily["Tag"] = daily["Date"].dt.strftime("%Y-%m-%d").map(lambda d: tmap.get(d, ""))
+
+    n_days = (end - start).days + 1
+    wk = daily["Date"].dt.day_of_week >= 5
+    wkend = float(daily.loc[wk, "kcal"].mean()) if wk.any() else None
+    wkday = float(daily.loc[~wk, "kcal"].mean()) if (~wk).any() else None
+    tc = ent["Food"].value_counts()
+
+    total_kcal = float(ent["kcal"].sum()) or 1.0
+    mcount = ent["Added by"].value_counts()
+    methods = [(k, int(v), round(v / len(ent) * 100)) for k, v in mcount.items()]
+    kv = ent.groupby("Calorie value")["kcal"].sum()
+    values = []
+    for k in ["Checked", "Estimated", "Custom", "Not in food list"]:
+        if k in kv.index and kv[k] > 0:
+            values.append((k, float(kv[k]), round(kv[k] / total_kcal * 100)))
+
+    mac = ent.dropna(subset=["Protein g", "Carbs g", "Fat g"])
+    macros = None
+    if len(mac):
+        sp, sc, sf = float(mac["Protein g"].sum()), float(mac["Carbs g"].sum()), float(mac["Fat g"].sum())
+        nd = max(1, mac["Date"].nunique())
+        cov = float(mac["kcal"].sum())
+        chk = float(mac.loc[mac["Macro value"] == "Checked", "kcal"].sum())
+        chk_pct = round(chk / cov * 100) if cov else 0
+        en = {"Protein": 4 * sp, "Carbs": 4 * sc, "Fat": 9 * sf}
+        et = sum(en.values()) or 1.0
+        macros = {
+            "label": "Checked" if chk_pct == 100 else "Estimated",
+            "p": sp / nd, "c": sc / nd, "f": sf / nd,
+            "share": {k: round(v / et * 100) for k, v in en.items()},
+            "cover_pct": round(cov / total_kcal * 100),
+            "checked_pct": chk_pct,
+        }
+
+    top = (
+        ent.groupby("Food")
+        .agg(Times=("kcal", "size"), TotalKcal=("kcal", "sum"), Status=("Calorie value", "first"))
+        .reset_index()
+        .sort_values(["Times", "TotalKcal"], ascending=False)
+        .head(10)
+        .reset_index(drop=True)
+    )
+    return {
+        "start": start, "end": end, "n_days": n_days, "days_logged": len(daily),
+        "entries": len(ent), "avg": float(daily["kcal"].mean()), "wkend": wkend, "wkday": wkday,
+        "top_food": (tc.index[0], int(tc.iloc[0])), "methods": methods, "values": values,
+        "macros": macros, "top": top, "daily": daily, "ent": ent,
+    }
+
+
+def _xl_safe(v):
+    """A text cell that starts with = + - @ could be read as a formula."""
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@"):
+        return " " + v
+    return v
+
+
+def _n(x, nd=1):
+    import pandas as pd
+
+    return None if x is None or pd.isna(x) else round(float(x), nd)
+
+
+def build_xlsx(rd, name):
+    """Excel file in memory. Nothing is saved on the server."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font
+
+    bold = Font(bold=True)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    ws.append(["CalorieBook report"])
+    ws["A1"].font = Font(bold=True, size=14)
+    ws.append(["Period", f"{rd['start']:%d %b %Y} to {rd['end']:%d %b %Y}"])
+    ws.append(["Generated", f"{datetime.now(IST):%d %b %Y}"])
+    if name:
+        ws.append(["Prepared for", _xl_safe(name)])
+    ws.append([])
+    ws.append([REPORT_DISCLAIMER])
+    ws.cell(row=ws.max_row, column=1).alignment = Alignment(wrap_text=True, vertical="top")
+    ws.merge_cells(start_row=ws.max_row, start_column=1, end_row=ws.max_row, end_column=4)
+    ws.row_dimensions[ws.max_row].height = 75
+    ws.append([])
+
+    def head(t):
+        ws.append([t])
+        ws.cell(row=ws.max_row, column=1).font = bold
+
+    head("Summary")
+    ws.append(["Days logged", f"{rd['days_logged']} of {rd['n_days']}"])
+    ws.append(["Entries", rd["entries"]])
+    ws.append(["Average logged kcal per logged day", round(rd["avg"])])
+    if rd["wkend"] is not None and rd["wkday"] is not None:
+        ws.append(["Weekday average kcal", round(rd["wkday"])])
+        ws.append(["Weekend average kcal", round(rd["wkend"])])
+    ws.append(["Most logged food", _xl_safe(f"{rd['top_food'][0]} ({rd['top_food'][1]} times)")])
+    ws.append([])
+    head("Data quality: how entries were added")
+    ws.append(["Added by", "Entries", "Share %"])
+    for k, v, p in rd["methods"]:
+        ws.append([k, v, p])
+    ws.append([])
+    head("Data quality: logged calories by value type")
+    ws.append(["Value type", "kcal", "Share %"])
+    for k, v, p in rd["values"]:
+        ws.append([k, round(v), p])
+    ws.append([])
+    head("Macros")
+    m = rd["macros"]
+    if m:
+        ws.append(["Status", m["label"] + " (Estimated means some values are not calculated from IFCT)"])
+        ws.append(["Average protein per day (g)", round(m["p"])])
+        ws.append(["Average carbs per day (g)", round(m["c"])])
+        ws.append(["Average fat per day (g)", round(m["f"])])
+        ws.append(["Share of macro calories", f"Protein {m['share']['Protein']}%, Carbs {m['share']['Carbs']}%, Fat {m['share']['Fat']}%"])
+        ws.append(["Logged calories that have macros", f"{m['cover_pct']}%"])
+        ws.append(["Of those, calories from Checked foods", f"{m['checked_pct']}%"])
+        ws.append(["Left out", "Custom meals and foods no longer in the food list have no macros."])
+    else:
+        ws.append(["No macro values for this period."])
+    ws.column_dimensions["A"].width = 42
+    ws.column_dimensions["B"].width = 36
+    ws.column_dimensions["C"].width = 12
+    ws.column_dimensions["D"].width = 12
+
+    def sheet(title, header, rows, widths):
+        s = wb.create_sheet(title)
+        s.append(header)
+        for c in s[1]:
+            c.font = bold
+        for r in rows:
+            s.append(r)
+        s.freeze_panes = "A2"
+        for i, w in enumerate(widths):
+            s.column_dimensions[chr(65 + i)].width = w
+        return s
+
+    sheet(
+        "Daily",
+        ["Date", "Day", "Day tag", "Entries", "kcal", "Protein g", "Carbs g", "Fat g"],
+        [
+            [r.Date.date(), r.Day, r.Tag, int(r.Entries), round(r.kcal), _n(r.Protein), _n(r.Carbs), _n(r.Fat)]
+            for r in rd["daily"].itertuples()
+        ],
+        [12, 6, 18, 9, 9, 11, 11, 9],
+    )
+    sheet(
+        "Top foods",
+        ["Food", "Times logged", "Total kcal", "Calorie value"],
+        [[_xl_safe(r.Food), int(r.Times), round(r.TotalKcal), r.Status] for r in rd["top"].itertuples()],
+        [36, 14, 12, 16],
+    )
+    sheet(
+        "All entries",
+        ["Date", "Meal", "Food", "Unit", "Quantity", "kcal", "Added by", "Calorie value",
+         "Protein g", "Carbs g", "Fat g", "Macro value"],
+        [
+            [r[0].date(), r[1], _xl_safe(r[2]), _xl_safe(r[3]), r[4], _n(r[5]), r[6], r[7],
+             _n(r[8]), _n(r[9]), _n(r[10]), r[11]]
+            for r in rd["ent"].itertuples(index=False)
+        ],
+        [12, 11, 34, 20, 10, 9, 14, 16, 11, 11, 9, 14],
+    )
+    for row in wb["All entries"].iter_rows(min_row=2, max_col=1):
+        row[0].number_format = "yyyy-mm-dd"
+    for row in wb["Daily"].iter_rows(min_row=2, max_col=1):
+        row[0].number_format = "yyyy-mm-dd"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def build_pdf(rd, name):
+    """PDF in memory. Standard font, so only Latin letters can be shown."""
+    from fpdf import FPDF
+
+    lossy = {"x": False}
+
+    def T(s):
+        s = str(s)
+        for a, b in (("\u2013", "-"), ("\u2014", "-"), ("\u2018", "'"), ("\u2019", "'"),
+                     ("\u201c", '"'), ("\u201d", '"'), ("\u2022", "-")):
+            s = s.replace(a, b)
+        e = s.encode("latin-1", "replace").decode("latin-1")
+        if e != s:
+            lossy["x"] = True
+        return e
+
+    class PDF(FPDF):
+        def footer(self):
+            self.set_y(-12)
+            self.set_font("Helvetica", "", 8)
+            self.set_text_color(120, 120, 120)
+            self.cell(0, 6, "CalorieBook prototype report. Page %d" % self.page_no(), align="C")
+            self.set_text_color(0, 0, 0)
+
+    pdf = PDF(orientation="P", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    def line(txt, size=10, style="", h=5):
+        pdf.set_font("Helvetica", style, size)
+        pdf.multi_cell(0, h, T(txt), new_x="LMARGIN", new_y="NEXT")
+
+    def h2(txt):
+        pdf.ln(3)
+        if pdf.get_y() > 255:
+            pdf.add_page()
+        line(txt, 12, "B", 7)
+
+    def table(head, rows, widths, aligns):
+        def out(vals, b=False, fill=False):
+            pdf.set_font("Helvetica", "B" if b else "", 9)
+            for v, w, a in zip(vals, widths, aligns):
+                pdf.cell(w, 6, T(v)[: int(w / 1.9)], border=1, align=a, fill=fill)
+            pdf.ln(6)
+
+        pdf.set_fill_color(235, 235, 235)
+        out(head, True, True)
+        for r in rows:
+            if pdf.get_y() > 272:
+                pdf.add_page()
+                out(head, True, True)
+            out(r)
+
+    line("CalorieBook report", 18, "B", 9)
+    line(f"Period: {rd['start']:%d %b %Y} to {rd['end']:%d %b %Y}. Generated {datetime.now(IST):%d %b %Y}.", 10)
+    if name:
+        line("Prepared for: " + name, 10)
+    pdf.ln(2)
+    line(REPORT_DISCLAIMER, 8, "", 4)
+
+    h2("Summary")
+    rows = [
+        ["Days logged", f"{rd['days_logged']} of {rd['n_days']}"],
+        ["Entries", str(rd["entries"])],
+        ["Average logged kcal per logged day", str(round(rd["avg"]))],
+    ]
+    if rd["wkend"] is not None and rd["wkday"] is not None:
+        rows.append(["Weekday / weekend average kcal", f"{round(rd['wkday'])} / {round(rd['wkend'])}"])
+    rows.append(["Most logged food", f"{rd['top_food'][0]} ({rd['top_food'][1]} times)"])
+    table(["Item", "Value"], rows, [80, 100], ["L", "L"])
+
+    h2("Data quality")
+    line("How entries were added", 10, "B", 6)
+    table(["Added by", "Entries", "Share %"], [[k, str(v), str(p)] for k, v, p in rd["methods"]],
+          [60, 30, 30], ["L", "R", "R"])
+    pdf.ln(2)
+    line("Logged calories by value type", 10, "B", 6)
+    table(["Value type", "kcal", "Share %"], [[k, str(round(v)), str(p)] for k, v, p in rd["values"]],
+          [60, 30, 30], ["L", "R", "R"])
+    pdf.ln(1)
+    line("Checked: calculated from IFCT 2017 values. Estimated: starter estimate or assumed recipe. "
+         "Custom: your own meal, with your own or a rough calorie number. Portion sizes are always "
+         "your own entry.", 8, "", 4)
+
+    h2("Macros")
+    m = rd["macros"]
+    if m:
+        table(["Item", "Value"],
+              [["Status", m["label"]],
+               ["Average protein per day", f"{round(m['p'])} g"],
+               ["Average carbs per day", f"{round(m['c'])} g"],
+               ["Average fat per day", f"{round(m['f'])} g"],
+               ["Share of macro calories",
+                f"Protein {m['share']['Protein']}%, Carbs {m['share']['Carbs']}%, Fat {m['share']['Fat']}%"],
+               ["Logged calories that have macros", f"{m['cover_pct']}%"],
+               ["Of those, from Checked foods", f"{m['checked_pct']}%"]],
+              [80, 100], ["L", "L"])
+        pdf.ln(1)
+        line("Estimated means some calories were split using an assumed recipe, not measured. Custom "
+             "meals and foods no longer in the food list have no macros and are left out.", 8, "", 4)
+    else:
+        line("No macro values for this period.", 10)
+
+    h2("Top 10 foods")
+    table(["Food", "Times", "Total kcal", "Value"],
+          [[r.Food, str(int(r.Times)), str(round(r.TotalKcal)), r.Status] for r in rd["top"].itertuples()],
+          [84, 22, 32, 42], ["L", "R", "R", "L"])
+
+    h2("Daily table")
+    def fmt(x):
+        return "" if x is None or x != x else str(round(float(x)))
+    table(["Date", "Day", "Day tag", "Entries", "kcal", "Protein g", "Carbs g", "Fat g"],
+          [[f"{r.Date:%d %b %Y}", r.Day, r.Tag, str(int(r.Entries)), str(round(r.kcal)),
+            fmt(r.Protein), fmt(r.Carbs), fmt(r.Fat)] for r in rd["daily"].itertuples()],
+          [26, 14, 34, 16, 20, 20, 20, 20], ["L", "L", "L", "R", "R", "R", "R", "R"])
+    if lossy["x"]:
+        pdf.ln(2)
+        line("Some custom meal names use characters this PDF cannot show. They appear as ?. "
+             "The Excel file shows them in full.", 8, "", 4)
+    return bytes(pdf.output())
+
+
+def render_report(client, today_date):
+    st.subheader("Report")
+    st.caption(
+        "A summary of what you logged, with Excel and PDF downloads. The files are made on "
+        "this page and are not saved anywhere. Food names are in English. Your email is not in the report."
+    )
+    st.markdown(CB_CSS, unsafe_allow_html=True)
+    choice = st.radio(
+        "Period",
+        ["Last 7 days", "Last 30 days", "Last 90 days"],
+        index=1,
+        horizontal=True,
+        key="rep_period",
+    )
+    n_days = {"Last 7 days": 7, "Last 30 days": 30, "Last 90 days": 90}[choice]
+    start = today_date - timedelta(days=n_days - 1)
+    rname = " ".join(
+        st.text_input("Name on the report (optional, not saved)", max_chars=40, key="rep_name").split()
+    )
+
+    try:
+        rows = fetch_diary_range(client, start.isoformat())
+    except Exception as e:
+        st.error("Could not read your diary. Log out, log in again, and retry.")
+        st.code(str(e))
+        return
+    try:
+        tag_rows = (
+            client.table("day_context").select("day, tag").gte("day", start.isoformat()).execute().data
+        )
+    except Exception:
+        tag_rows = []
+
+    rd = report_data(rows, tag_rows, load_all_foods(client), start, today_date)
+    if rd is None:
+        st.info("Nothing logged in this period yet.")
+        return
+
+    stamp = f"{start.isoformat()}_to_{today_date.isoformat()}"
+    d1, d2 = st.columns(2)
+    try:
+        d1.download_button(
+            "Download Excel",
+            data=build_xlsx(rd, rname),
+            file_name=f"CalorieBook_{stamp}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="dl_xlsx",
+        )
+    except Exception as ex:
+        d1.error("Excel file could not be made.")
+        d1.code(str(ex))
+    try:
+        d2.download_button(
+            "Download PDF",
+            data=build_pdf(rd, rname),
+            file_name=f"CalorieBook_{stamp}.pdf",
+            mime="application/pdf",
+            key="dl_pdf",
+        )
+    except Exception as ex:
+        d2.error("PDF file could not be made.")
+        d2.code(str(ex))
+    st.caption(REPORT_DISCLAIMER)
+
+    import pandas as pd
+
+    k1, k2 = st.columns(2)
+    k1.markdown(_card("Days logged", f"{rd['days_logged']} of {rd['n_days']}", f"{rd['entries']} entries", PRIMARY),
+                unsafe_allow_html=True)
+    k2.markdown(_card("Average per logged day", f"{round(rd['avg'])} kcal", "logged calories", "#4C6EF5"),
+                unsafe_allow_html=True)
+
+    _head("Data quality", "How entries were added, and how much rests on checked values.")
+    st.dataframe(
+        pd.DataFrame([{"Added by": k, "Entries": v, "Share %": p} for k, v, p in rd["methods"]]),
+        hide_index=True,
+    )
+    st.dataframe(
+        pd.DataFrame([{"Value type": k, "kcal": round(v), "Share %": p} for k, v, p in rd["values"]]),
+        hide_index=True,
+    )
+
+    _head("Macros", "Average per day, over days that have macro values.")
+    m = rd["macros"]
+    if m:
+        st.write(
+            f"**{m['label']}.** Protein {round(m['p'])} g, carbs {round(m['c'])} g, fat {round(m['f'])} g "
+            f"a day. Calories from protein, carbs and fat: {m['share']['Protein']}%, "
+            f"{m['share']['Carbs']}%, {m['share']['Fat']}%."
+        )
+        st.caption(
+            f"{m['cover_pct']}% of logged calories have macros. {m['checked_pct']}% of those come from "
+            "Checked foods. Custom meals and foods no longer in the list are left out."
+        )
+    else:
+        st.info("No macro values for this period.")
+
+    _head("Top 10 foods")
+    st.dataframe(
+        rd["top"].rename(columns={"TotalKcal": "Total kcal"}).assign(**{"Total kcal": lambda d: d["Total kcal"].round()}),
+        hide_index=True,
+    )
+    _head("Daily table")
+    dd = rd["daily"].copy()
+    dd["Date"] = dd["Date"].dt.strftime("%d %b %Y")
+    for c in ("kcal", "Protein", "Carbs", "Fat"):
+        dd[c] = dd[c].round()
+    st.dataframe(dd[["Date", "Day", "Tag", "Entries", "kcal", "Protein", "Carbs", "Fat"]], hide_index=True)
+
+
 sb = get_client()
 try_autologin(sb)
 if st.session_state.pop("_clear_cookie", False):
@@ -1477,12 +1948,12 @@ if st.session_state.get("user"):
 
     picked = st.segmented_control(
         "View",
-        ["Profile", "Diary", "Insights"],
+        ["Profile", "Diary", "Insights", "Report"],
         selection_mode="single",
         key="view_mode",
         on_change=_keep_view,
         label_visibility="collapsed",
-        format_func=lambda x: {"Profile": "👤 Profile", "Diary": "📔 Diary", "Insights": "📊 Insights"}[x],
+        format_func=lambda x: {"Profile": "👤 Profile", "Diary": "📔 Diary", "Insights": "📊 Insights", "Report": "📄 Report"}[x],
     )
     view_mode = picked or st.session_state.get("_last_view", "Diary")
     if view_mode == "Insights":
@@ -1490,6 +1961,9 @@ if st.session_state.get("user"):
         st.stop()
     if view_mode == "Profile":
         render_profile(sb, user, today_date)
+        st.stop()
+    if view_mode == "Report":
+        render_report(sb, today_date)
         st.stop()
 
     # ----- Read the last 7 days once -----
