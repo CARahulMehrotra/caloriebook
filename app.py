@@ -40,6 +40,11 @@ COOKIE_DAYS = 30
 def _embed_html(html, height):
     """Run a small HTML/JS snippet in the browser. Never crashes the app."""
     try:
+        st.html(html, unsafe_allow_javascript=True)  # runs in the app page itself
+        return
+    except Exception:
+        pass
+    try:
         if hasattr(st, "iframe"):
             st.iframe(html, height=height)
         else:
@@ -155,7 +160,7 @@ try{document.cookie='cb_test2=1; max-age=600; path=/; SameSite=Lax; Secure'}catc
 try{out.push('parent cookies: '+names(window.parent.document))}catch(e){out.push('parent cookies: blocked')}
 out.push('iframe cookies: '+names(document));
 out.push('cookies enabled: '+navigator.cookieEnabled);
-document.getElementById('o').innerText=out.join('\n');
+document.getElementById('o').innerText=out.join(' | ');
 </script>""",
             170,
         )
@@ -1297,7 +1302,6 @@ sb = get_client()
 try_autologin(sb)
 if st.session_state.pop("_clear_cookie", False):
     set_browser_cookie(None)
-render_debug()
 
 # ---------- Logged in ----------
 if st.session_state.get("user"):
@@ -1308,6 +1312,7 @@ if st.session_state.get("user"):
         st.session_state["_clear_cookie"] = True
         st.session_state["login_notice"] = "Your login expired. Please log in again."
         st.rerun()
+    render_debug()
     today_date = datetime.now(IST).date()
     today = today_date.isoformat()
     week_start = (today_date - timedelta(days=6)).isoformat()
@@ -1776,6 +1781,7 @@ if st.session_state.get("user"):
     st.stop()
 
 # ---------- Logged out ----------
+render_debug()
 st.warning(TESTER_WARNING)
 _notice = st.session_state.pop("login_notice", None)
 if _notice:
