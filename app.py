@@ -76,12 +76,20 @@ def set_browser_cookie(value):
 # at once (it can be used only once) and removes it from the address bar.
 HANDOVER_JS = (
     "<script>(function(){try{"
+    "var A=String.fromCharCode(38);"
+    "var q=location.search;"
+    "var dbg=q.indexOf('debug=1')!==-1;"
+    "var has=q.indexOf('?rt=')!==-1;"
+    "if(q.indexOf(A+'rt=')!==-1){has=true;}"
     "var m=document.cookie.match(/(?:^|; )" + COOKIE_NAME + "=([^;]*)/);"
-    "if(m&&m[1]&&location.search.indexOf('rt=')<0){"
-    "var u=new URL(location.href);"
+    "var go=false;"
+    "if(m){if(m[1]){if(!has){go=true;}}}"
+    "if(dbg){try{localStorage.setItem('cb_hv',JSON.stringify({ran:new Date().toISOString().slice(11,19),"
+    "cookie:!!m,len:m?m[1].length:0,redirect:go}));}catch(e){}}"
+    "if(go){var u=new URL(location.href);"
     "u.searchParams.set('rt',decodeURIComponent(m[1]));"
     "location.replace(u.toString());}"
-    "}catch(e){}})();</script>"
+    "}catch(e){try{localStorage.setItem('cb_hv','error: '+e);}catch(e2){}}})();</script>"
 )
 
 
@@ -176,6 +184,7 @@ try{document.cookie='cb_test2=1; max-age=600; path=/; SameSite=Lax; Secure'}catc
 try{out.push('parent cookies: '+names(window.parent.document))}catch(e){out.push('parent cookies: blocked')}
 out.push('iframe cookies: '+names(document));
 out.push('cookies enabled: '+navigator.cookieEnabled);
+try{out.push('last handover: '+localStorage.getItem('cb_hv'))}catch(e){out.push('last handover: unavailable')}
 document.getElementById('o').innerText=out.join(' | ');
 </script>""",
             170,
