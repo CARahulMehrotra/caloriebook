@@ -5,7 +5,7 @@ A free, mobile-friendly **food diary for Indian home food** (roti, dal, katori p
 > **Status: working prototype, tested by a small group. Not a medical product. No dietitian has reviewed it. Adults (18+) only.**
 
 - **Live app:** shared privately with a small group of testers. It is kept off this public page until a dietitian has reviewed it (the video shows it working).
-- **Video walkthrough:** https://youtu.be/Y-hYU9NvEX0 (YouTube unlisted or Google Drive)
+- **Video walkthrough:** https://youtu.be/Y-hYU9NvEX0 
 
 ## The problem
 Indian users cannot easily find a free calorie tracker that understands home food and logs quickly. Many apps use Western food data or put features behind a subscription.
