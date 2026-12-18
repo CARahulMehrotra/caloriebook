@@ -469,10 +469,7 @@ def render_review(src, vn, items, foods_all, sb, user, today):
                     "day. Change it if wrong."
                 )
         vk = round(vq * f["kcal_per_unit"], 1)
-        st.write(
-            f"About {round(vk)} kcal"
-            + ("" if f["verified"] else " (value not yet verified)")
-        )
+        st.write(f"About {round(vk)} kcal")
         to_save.append(
             {
                 "user_id": user.id,
@@ -810,11 +807,11 @@ def budget_text(b, eaten):
     lo, hi = b["low"] - eaten, b["high"] - eaten
     if hi < 0:
         return (
-            f"Estimated daily need {b['low']} to {b['high']} kcal. "
+            f"Daily need {b['low']} to {b['high']} kcal. "
             f"About {round(-hi)} kcal over the top of the range."
         )
     return (
-        f"Estimated daily need {b['low']} to {b['high']} kcal. "
+        f"Daily need {b['low']} to {b['high']} kcal. "
         f"About {round(max(lo, 0))} to {round(hi)} kcal left today."
     )
 
@@ -920,7 +917,7 @@ def render_profile(sb, user, today_date):
             st.warning(r["blocked"] + " " + SEE_DOCTOR)
         else:
             st.info(
-                f"Estimated daily need: **{r['low']} to {r['high']} kcal**. "
+                f"Daily need: **{r['low']} to {r['high']} kcal**. "
                 "It is a range because formulas can be 10% or more off, and none is "
                 "proven for Indians."
             )
@@ -1198,8 +1195,8 @@ def render_insights(client, today_date):
         unsafe_allow_html=True,
     )
 
-    # ---------- Data quality (always shown) ----------
-    _head("Data quality", "How the entries were added, and how much rests on checked values.")
+    # ---------- How entries were added ----------
+    _head("How entries were added", "By search, voice, photo or your own custom meal.")
     mc = (
         df["input_method"]
         .map({"search": "Search", "voice": "Voice", "photo": "Photo", "custom": "Custom"})
@@ -1208,26 +1205,10 @@ def render_insights(client, today_date):
     )
     mdf = pd.DataFrame({"label": mc.index, "value": mc.values})
     mdf["pct"] = (mdf["value"] / mdf["value"].sum() * 100).round()
-    qdf = pd.DataFrame(
-        {
-            "label": ["Checked", "Estimated", "Custom meals", "Not in food list"],
-            "value": [kcal_ver, kcal_est, kcal_cus, kcal_unk],
-        }
-    )
-    qdf = qdf[qdf["value"] > 0]
-    qdf["pct"] = (qdf["value"] / qdf["value"].sum() * 100).round()
-    d1, d2 = st.columns(2)
-    with d1:
-        st.markdown("**How entries were added**")
-        st.altair_chart(_donut(alt, mdf, METHOD_COLORS, "Input"))
-    with d2:
-        st.markdown("**Calories by value type**")
-        st.altair_chart(_donut(alt, qdf, QUALITY_COLORS, "Value type"))
+    st.altair_chart(_donut(alt, mdf, METHOD_COLORS, "Input"))
     st.caption(
-        "Voice and photo entries are estimates. Checked means the food's "
-        "calories come from India's national food tables (IFCT 2017), using "
-        "today's food list. Custom meals use your own calories or a rough "
-        "estimate by food type, not the food table. Portion sizes are always "
+        "Calories are approximate. Voice and photo entries are estimates. Custom meals "
+        "use your own calories or a rough number by food type. Portion sizes are always "
         "your own entry. Older entries were saved before the source was recorded."
     )
 
@@ -1239,7 +1220,6 @@ def render_insights(client, today_date):
         mac[col] = pd.to_numeric(
             mac["food_name"].map(lambda n, c=col: foods.get(n, {}).get(c)), errors="coerce"
         )
-    mac["mstatus"] = mac["food_name"].map(lambda n: foods.get(n, {}).get("macro_status"))
     ok = mac[["protein_g", "carb_g", "fat_g"]].notna().all(axis=1) & mq.notna()
     mac = mac[ok]
     mq = mq[ok]
@@ -1251,17 +1231,14 @@ def render_insights(client, today_date):
         sf = float((mac["fat_g"] * mq).sum())
         nd = max(1, mac["date"].nunique())
         cov_kcal = float(mac["kcal"].sum())
-        chk_kcal = float(mac.loc[mac["mstatus"] == "Checked", "kcal"].sum())
         cov_pct = round(cov_kcal / kcal_total * 100)
-        chk_pct = round(chk_kcal / cov_kcal * 100) if cov_kcal else 0
-        label = "Checked" if chk_pct == 100 else "Estimated"
         g1, g2 = st.columns(2)
-        g1.markdown(_card("Protein per day", f"{round(sp / nd)} g", f"average. {label}", "#4C6EF5"),
+        g1.markdown(_card("Protein per day", f"{round(sp / nd)} g", "average", "#4C6EF5"),
                     unsafe_allow_html=True)
-        g2.markdown(_card("Carbs per day", f"{round(sc / nd)} g", f"average. {label}", "#F4B400"),
+        g2.markdown(_card("Carbs per day", f"{round(sc / nd)} g", "average", "#F4B400"),
                     unsafe_allow_html=True)
         g3, g4 = st.columns(2)
-        g3.markdown(_card("Fat per day", f"{round(sf / nd)} g", f"average. {label}", "#E8590C"),
+        g3.markdown(_card("Fat per day", f"{round(sf / nd)} g", "average", "#E8590C"),
                     unsafe_allow_html=True)
         g4.markdown(_card("Calories with macros", f"{cov_pct}%", "of logged calories", "#868E96"),
                     unsafe_allow_html=True)
@@ -1272,11 +1249,9 @@ def render_insights(client, today_date):
         st.markdown("**Share of calories from protein, carbs and fat**")
         st.altair_chart(_donut(alt, edf, MACRO_COLORS, "Macro"))
         st.caption(
-            f"{label}. {chk_pct}% of these calories come from Checked foods "
-            "(calculated from IFCT 2017 values). The rest are Estimated: the "
-            "calories were split using an assumed recipe, not measured. Averages are "
-            "over days that have macro values. Custom meals and foods no longer in "
-            "the food list have no macros, so they are left out."
+            "Macros are approximate. Averages are over days that have macro values. "
+            "Custom meals and foods no longer in the food list have no macros, so they "
+            "are left out."
         )
 
     if days_logged < 7:
@@ -1369,7 +1344,7 @@ def render_insights(client, today_date):
         st.altair_chart(_finish(wb, 200))
 
     # ---------- Top foods ----------
-    _head("Top 10 foods", "Most often logged. Green bars are checked values, amber are estimates, purple are custom meals.")
+    _head("Top 10 foods", "Most often logged.")
     top = (
         df.groupby("food_name")
         .agg(Times=("kcal", "size"), Total=("kcal", "sum"))
@@ -1379,18 +1354,13 @@ def render_insights(client, today_date):
         .rename(columns={"food_name": "Food"})
     )
     top["Total"] = top["Total"].round()
-    custom_names = set(df.loc[is_custom, "food_name"])
-    top["Status"] = top["Food"].map(
-        lambda n: "Custom" if n in custom_names
-        else ("Checked" if foods.get(n, {}).get("verified") is True else "Estimated")
-    )
     tb = (
         alt.Chart(top)
         .mark_bar(cornerRadiusEnd=5)
         .encode(
             y=alt.Y("Food:N", sort="-x", title=None, axis=alt.Axis(labelOverlap=False, labelLimit=150)),
             x=alt.X("Times:Q", title="Times logged"),
-            color=alt.Color("Status:N", scale=_scale({"Checked": "#2F9E44", "Estimated": "#F59F00", "Custom": "#9C36B5"}), legend=alt.Legend(title=None, columns=3)),
+            color=alt.value(PRIMARY),
             tooltip=["Food", "Times", alt.Tooltip("Total:Q", title="Total kcal")],
         )
     )
@@ -1441,8 +1411,9 @@ def render_insights(client, today_date):
 # ---------- Report ----------
 REPORT_DISCLAIMER = (
     "A food diary summary. Not medical advice. Calories and macros are approximate. "
-    "Checked means calculated from IFCT 2017 food values. Estimated means a starter "
-    "estimate or an assumed recipe. Accuracy was not measured against weighed meals. "
+    "Food values come from India's national food tables (IFCT 2017) where available. "
+    "Other values are starter figures that are still being checked. "
+    "Accuracy was not measured against weighed meals. "
     "No dietitian has reviewed this app. Only what was logged is shown: skipped days "
     "and meals are not counted."
 )
@@ -1673,30 +1644,24 @@ def build_xlsx(rd, name):
         kv("Weekend average kcal", round(rd["wkend"]))
     kv("Most logged food", _xl_safe(f"{rd['top_food'][0]} ({rd['top_food'][1]} times)"))
 
-    sec("Data quality: how entries were added")
+    sec("How entries were added")
     mini(["Added by", "Entries", "Share %"], [[k, v, p] for k, v, p in rd["methods"]], [None, "0", "0"])
-    sec("Data quality: logged calories by value type")
-    mini(["Value type", "Calories (kcal)", "Share %"], [[k, round(v), p] for k, v, p in rd["values"]],
-         [None, "#,##0", "0"])
     row = ws.max_row + 1
-    n = ws.cell(row, 1, "Checked: calculated from IFCT 2017 values. Estimated: starter estimate or assumed "
-                "recipe. Custom: your own meal. Portion sizes are always your own entry.")
+    n = ws.cell(row, 1, "Custom means a meal you added yourself. Portion sizes are always your own entry.")
     n.font = f_note
     n.alignment = Alignment(wrap_text=True, vertical="top")
     ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=4)
-    ws.row_dimensions[row].height = 30
+    ws.row_dimensions[row].height = 20
 
     sec("Macros (protein, carbs, fat)")
     m = rd["macros"]
     if m:
-        kv("Status", m["label"])
         kv("Average protein per day", f"{round(m['p'])} g")
         kv("Average carbs per day", f"{round(m['c'])} g")
         kv("Average fat per day", f"{round(m['f'])} g")
         kv("Share of macro calories",
            f"Protein {m['share']['Protein']}%, Carbs {m['share']['Carbs']}%, Fat {m['share']['Fat']}%")
         kv("Logged calories that have macros", f"{m['cover_pct']}%")
-        kv("Of those, from Checked foods", f"{m['checked_pct']}%")
         kv("Left out", "Custom meals and foods no longer in the food list have no macros.")
     else:
         kv("Macros", "No macro values for this period.")
@@ -1762,23 +1727,21 @@ def build_xlsx(rd, name):
     )
     data_sheet(
         "Top foods", "Top 10 foods",
-        ["Food", "Times logged", "Total calories (kcal)", "Calorie value"],
-        [[_xl_safe(r.Food), int(r.Times), round(r.TotalKcal), r.Status] for r in rd["top"].itertuples()],
-        [38, 14, 22, 18],
-        ["left", "center", "right", "center"],
-        [None, "0", "#,##0", None],
-        status_cols=(3,),
+        ["Food", "Times logged", "Total calories (kcal)"],
+        [[_xl_safe(r.Food), int(r.Times), round(r.TotalKcal)] for r in rd["top"].itertuples()],
+        [38, 14, 22],
+        ["left", "center", "right"],
+        [None, "0", "#,##0"],
     )
     data_sheet(
         "All entries", "All entries",
-        ["Date", "Meal", "Food", "Unit", "Quantity", "Calories (kcal)", "Added by", "Calorie value",
-         "Protein (g)", "Carbs (g)", "Fat (g)", "Macro value"],
-        [[r[0].date(), r[1], _xl_safe(r[2]), _xl_safe(r[3]), r[4], _n(r[5]), r[6], r[7],
-          _n(r[8]), _n(r[9]), _n(r[10]), r[11]] for r in rd["ent"].itertuples(index=False)],
-        [14, 11, 34, 22, 10, 14, 14, 16, 12, 11, 10, 15],
-        ["center", "left", "left", "left", "right", "right", "center", "center", "right", "right", "right", "center"],
-        ["dd mmm yyyy", None, None, None, "General", "#,##0", None, None, "0.0", "0.0", "0.0", None],
-        status_cols=(7, 11),
+        ["Date", "Meal", "Food", "Unit", "Quantity", "Calories (kcal)", "Added by",
+         "Protein (g)", "Carbs (g)", "Fat (g)"],
+        [[r[0].date(), r[1], _xl_safe(r[2]), _xl_safe(r[3]), r[4], _n(r[5]), r[6],
+          _n(r[8]), _n(r[9]), _n(r[10])] for r in rd["ent"].itertuples(index=False)],
+        [14, 11, 34, 22, 10, 14, 14, 12, 11, 10],
+        ["center", "left", "left", "left", "right", "right", "center", "right", "right", "right"],
+        ["dd mmm yyyy", None, None, None, "General", "#,##0", None, "0.0", "0.0", "0.0"],
     )
     buf = io.BytesIO()
     wb.save(buf)
@@ -1856,42 +1819,33 @@ def build_pdf(rd, name):
     rows.append(["Most logged food", f"{rd['top_food'][0]} ({rd['top_food'][1]} times)"])
     table(["Item", "Value"], rows, [80, 100], ["L", "L"])
 
-    h2("Data quality")
-    line("How entries were added", 10, "B", 6)
+    h2("How entries were added")
     table(["Added by", "Entries", "Share %"], [[k, str(v), str(p)] for k, v, p in rd["methods"]],
           [60, 30, 30], ["L", "R", "R"])
-    pdf.ln(2)
-    line("Logged calories by value type", 10, "B", 6)
-    table(["Value type", "kcal", "Share %"], [[k, str(round(v)), str(p)] for k, v, p in rd["values"]],
-          [60, 30, 30], ["L", "R", "R"])
     pdf.ln(1)
-    line("Checked: calculated from IFCT 2017 values. Estimated: starter estimate or assumed recipe. "
-         "Custom: your own meal, with your own or a rough calorie number. Portion sizes are always "
-         "your own entry.", 8, "", 4)
+    line("Custom means a meal you added yourself. Portion sizes are always your own entry.", 8, "", 4)
 
     h2("Macros")
     m = rd["macros"]
     if m:
         table(["Item", "Value"],
-              [["Status", m["label"]],
-               ["Average protein per day", f"{round(m['p'])} g"],
+              [["Average protein per day", f"{round(m['p'])} g"],
                ["Average carbs per day", f"{round(m['c'])} g"],
                ["Average fat per day", f"{round(m['f'])} g"],
                ["Share of macro calories",
                 f"Protein {m['share']['Protein']}%, Carbs {m['share']['Carbs']}%, Fat {m['share']['Fat']}%"],
-               ["Logged calories that have macros", f"{m['cover_pct']}%"],
-               ["Of those, from Checked foods", f"{m['checked_pct']}%"]],
+               ["Logged calories that have macros", f"{m['cover_pct']}%"]],
               [80, 100], ["L", "L"])
         pdf.ln(1)
-        line("Estimated means some calories were split using an assumed recipe, not measured. Custom "
-             "meals and foods no longer in the food list have no macros and are left out.", 8, "", 4)
+        line("Macros are approximate. Custom meals and foods no longer in the food list have no "
+             "macros and are left out.", 8, "", 4)
     else:
         line("No macro values for this period.", 10)
 
     h2("Top 10 foods")
-    table(["Food", "Times", "Total kcal", "Value"],
-          [[r.Food, str(int(r.Times)), str(round(r.TotalKcal)), r.Status] for r in rd["top"].itertuples()],
-          [84, 22, 32, 42], ["L", "R", "R", "L"])
+    table(["Food", "Times", "Total kcal"],
+          [[r.Food, str(int(r.Times)), str(round(r.TotalKcal))] for r in rd["top"].itertuples()],
+          [100, 30, 40], ["L", "R", "R"])
 
     h2("Daily table")
     def fmt(x):
@@ -1983,13 +1937,9 @@ def render_report(client, today_date):
     k2.markdown(_card("Average per logged day", f"{round(rd['avg'])} kcal", "logged calories", "#4C6EF5"),
                 unsafe_allow_html=True)
 
-    _head("Data quality", "How entries were added, and how much rests on checked values.")
+    _head("How entries were added")
     st.dataframe(
         pd.DataFrame([{"Added by": k, "Entries": v, "Share %": p} for k, v, p in rd["methods"]]),
-        hide_index=True,
-    )
-    st.dataframe(
-        pd.DataFrame([{"Value type": k, "kcal": round(v), "Share %": p} for k, v, p in rd["values"]]),
         hide_index=True,
     )
 
@@ -1997,20 +1947,20 @@ def render_report(client, today_date):
     m = rd["macros"]
     if m:
         st.write(
-            f"**{m['label']}.** Protein {round(m['p'])} g, carbs {round(m['c'])} g, fat {round(m['f'])} g "
+            f"Protein {round(m['p'])} g, carbs {round(m['c'])} g, fat {round(m['f'])} g "
             f"a day. Calories from protein, carbs and fat: {m['share']['Protein']}%, "
             f"{m['share']['Carbs']}%, {m['share']['Fat']}%."
         )
         st.caption(
-            f"{m['cover_pct']}% of logged calories have macros. {m['checked_pct']}% of those come from "
-            "Checked foods. Custom meals and foods no longer in the list are left out."
+            f"{m['cover_pct']}% of logged calories have macros. Macros are approximate. "
+            "Custom meals and foods no longer in the list are left out."
         )
     else:
         st.info("No macro values for this period.")
 
     _head("Top 10 foods")
     st.dataframe(
-        rd["top"].rename(columns={"TotalKcal": "Total kcal"}).assign(**{"Total kcal": lambda d: d["Total kcal"].round()}),
+        rd["top"].drop(columns=["Status"]).rename(columns={"TotalKcal": "Total kcal"}).assign(**{"Total kcal": lambda d: d["Total kcal"].round()}),
         hide_index=True,
     )
     _head("Daily table")
@@ -2156,15 +2106,11 @@ if st.session_state.get("user"):
         if mt["used"] == 0:
             st.caption("Macros: not available for today's entries (custom meals have none).")
         else:
-            m_label = "Estimated" if mt["est"] else "Checked"
             st.write(
-                f"**Macros today ({m_label}):** Protein {mt['p']:.0f} g, "
+                f"**Macros today:** Protein {mt['p']:.0f} g, "
                 f"Carbs {mt['c']:.0f} g, Fat {mt['f']:.0f} g"
             )
-            note = (
-                "Checked = calculated from IFCT 2017 food values. Estimated = calories "
-                "split using an assumed recipe. Neither is measured."
-            )
+            note = "Macros are approximate."
             if mt["skipped"]:
                 note += (
                     f" {mt['skipped']} item(s) not included (custom meals or foods "
@@ -2465,7 +2411,6 @@ if st.session_state.get("user"):
             st.caption(
                 f"1 unit = {food['unit_name']} (about {food['unit_grams']} g) = "
                 f"{food['kcal_per_unit']} kcal"
-                + ("" if food["verified"] else ". Value not yet verified.")
             )
 
             qty = st.number_input(
@@ -2482,8 +2427,7 @@ if st.session_state.get("user"):
                 st.caption(
                     f"Macros: protein {qty * food['protein_g']:.1f} g, "
                     f"carbs {qty * food['carb_g']:.1f} g, "
-                    f"fat {qty * food['fat_g']:.1f} g "
-                    f"({food.get('macro_status') or 'Estimated'})."
+                    f"fat {qty * food['fat_g']:.1f} g."
                 )
 
             if st.button("Save to diary"):
