@@ -18,7 +18,7 @@ SKIP = "-- Skip this item --"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 TESTER_WARNING = (
-    "**This is a test version for family and friends. Adults (18+) only.**\n\n"
+    "**This is a prototype test version. Adults (18+) only.**\n\n"
     "- Calories are approximate. Food values are still being checked.\n"
     "- This is a food diary. It is not medical or diet advice. "
     "See a doctor or dietitian for health advice.\n"
@@ -78,18 +78,15 @@ HANDOVER_JS = (
     "<script>(function(){try{"
     "var A=String.fromCharCode(38);"
     "var q=location.search;"
-    "var dbg=q.indexOf('debug=1')!==-1;"
     "var has=q.indexOf('?rt=')!==-1;"
     "if(q.indexOf(A+'rt=')!==-1){has=true;}"
     "var m=document.cookie.match(/(?:^|; )" + COOKIE_NAME + "=([^;]*)/);"
     "var go=false;"
     "if(m){if(m[1]){if(!has){go=true;}}}"
-    "if(dbg){try{localStorage.setItem('cb_hv',JSON.stringify({ran:new Date().toISOString().slice(11,19),"
-    "cookie:!!m,len:m?m[1].length:0,redirect:go}));}catch(e){}}"
     "if(go){var u=new URL(location.href);"
     "u.searchParams.set('rt',decodeURIComponent(m[1]));"
     "location.replace(u.toString());}"
-    "}catch(e){try{localStorage.setItem('cb_hv','error: '+e);}catch(e2){}}})();</script>"
+    "}catch(e){}})();</script>"
 )
 
 
@@ -142,53 +139,6 @@ def keep_session_fresh(sb):
         st.session_state["_cookie_checked"] = True
         set_browser_cookie(None)  # logged in without "remember": erase any old saved token
     return True
-
-
-def render_debug():
-    """Hidden test panel. Open the app with ?debug=1 at the end of the link."""
-    try:
-        on = st.query_params.get("debug") == "1"
-    except Exception:
-        on = False
-    if not on:
-        return
-    with st.expander("Debug: remember me (no secrets, safe to screenshot)", expanded=True):
-        try:
-            names = sorted(st.context.cookies.keys())
-        except Exception as e:
-            names = ["error: " + str(e)[:80]]
-        try:
-            seen = bool(st.context.cookies.get(COOKIE_NAME))
-        except Exception:
-            seen = False
-        st.write(
-            {
-                "cookie names the server sees": names,
-                "saved login seen by server": seen,
-                "remember box ticked": bool(st.session_state.get("remember")),
-                "token written this session": st.session_state.get("_rt_written") is not None,
-                "auto-login tried": bool(st.session_state.get("no_autologin")),
-                "auto-login error": st.session_state.get("_autologin_err"),
-                "logged in": bool(st.session_state.get("user")),
-            }
-        )
-        _embed_html(
-            """<div id="o" style="font:12px monospace;white-space:pre-wrap"></div>
-<script>
-var out=[];
-function names(d){try{return d.cookie.split(';').map(function(x){return x.split('=')[0].trim()}).filter(Boolean).join(',')||'(none)'}catch(e){return 'blocked: '+e}}
-try{out.push('iframe origin: '+location.origin)}catch(e){}
-try{out.push('parent origin: '+window.parent.location.origin)}catch(e){out.push('parent origin: blocked')}
-try{window.parent.document.cookie='cb_test=1; max-age=600; path=/; SameSite=Lax; Secure'}catch(e){out.push('parent write error: '+e)}
-try{document.cookie='cb_test2=1; max-age=600; path=/; SameSite=Lax; Secure'}catch(e){out.push('iframe write error: '+e)}
-try{out.push('parent cookies: '+names(window.parent.document))}catch(e){out.push('parent cookies: blocked')}
-out.push('iframe cookies: '+names(document));
-out.push('cookies enabled: '+navigator.cookieEnabled);
-try{out.push('last handover: '+localStorage.getItem('cb_hv'))}catch(e){out.push('last handover: unavailable')}
-document.getElementById('o').innerText=out.join(' | ');
-</script>""",
-            170,
-        )
 
 
 def get_client():
@@ -542,6 +492,14 @@ def render_review(src, vn, items, foods_all, sb, user, today):
             f"**Selected: {len(to_save)} item(s), about "
             f"{round(sum(x['kcal'] for x in to_save))} kcal**"
         )
+        _bud = st.session_state.get("_day_budget")
+        if _bud and not _bud.get("blocked"):
+            _t = budget_text(
+                _bud,
+                st.session_state.get("_day_eaten", 0) + sum(x["kcal"] for x in to_save),
+            )
+            if _t:
+                st.info("After saving these items: " + _t)
     else:
         st.write("**No items selected.**")
     b1, b2 = st.columns(2)
@@ -799,6 +757,66 @@ def profile_result(sex, age, h_cm, w_kg, activity, goal, target_w, conds):
             "No weight-gain target is given. See a dietitian for a gain plan."
         )
     return res
+
+
+def load_profile_row(sb, user):
+    """Saved profile row, cached for this login. {} if there is none."""
+    if "prof_saved" not in st.session_state:
+        try:
+            rows = sb.table("profiles").select("*").eq("user_id", user.id).execute().data
+            st.session_state["prof_saved"] = rows[0] if rows else {}
+        except Exception:
+            return {}
+    return st.session_state["prof_saved"]
+
+
+def day_budget(saved, today_date):
+    """Calories for the day from the saved profile. Uses profile_result, so every
+    safety rule applies. When a rule blocks the target, no numbers are given."""
+    if not saved:
+        return None
+    try:
+        age = today_date.year - int(saved["birth_year"])
+        conds = [
+            c.strip()
+            for c in (saved.get("conditions") or "").split(",")
+            if c.strip() and c.strip() != "None"
+        ]
+        tw = saved.get("target_weight_kg")
+        r = profile_result(
+            saved["sex"], age, float(saved["height_cm"]), float(saved["weight_kg"]),
+            saved["activity"], saved["goal"], float(tw) if tw else None, conds,
+        )
+    except Exception:
+        return None
+    if r["blocked"]:
+        return {"blocked": True}
+    if r["target"]:
+        return {"blocked": False, "kind": "target", "low": r["target"], "high": r["target"]}
+    if r["low"] and r["high"]:
+        return {"blocked": False, "kind": "range", "low": r["low"], "high": r["high"]}
+    return None
+
+
+def budget_text(b, eaten):
+    """One short line: what is left today. Rounded."""
+    if not b or b.get("blocked"):
+        return None
+    if b["kind"] == "target":
+        left = b["high"] - eaten
+        if left >= 0:
+            return f"Daily target {b['high']} kcal. About {round(left)} kcal left today."
+        return f"Daily target {b['high']} kcal. About {round(-left)} kcal over today."
+    lo, hi = b["low"] - eaten, b["high"] - eaten
+    if hi < 0:
+        return (
+            f"Estimated daily need {b['low']} to {b['high']} kcal. "
+            f"About {round(-hi)} kcal over the top of the range."
+        )
+    return (
+        f"Estimated daily need {b['low']} to {b['high']} kcal. "
+        f"About {round(max(lo, 0))} to {round(hi)} kcal left today."
+    )
 
 
 def render_profile(sb, user, today_date):
@@ -1552,108 +1570,216 @@ def _n(x, nd=1):
 def build_xlsx(rd, name):
     """Excel file in memory. Nothing is saved on the server."""
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.properties import PageSetupProperties
 
-    bold = Font(bold=True)
+    side = Side(style="thin", color="C9D0D4")
+    box = Border(left=side, right=side, top=side, bottom=side)
+    f_title = Font(name="Calibri", bold=True, size=15, color="FFFFFF")
+    f_head = Font(name="Calibri", bold=True, color="FFFFFF")
+    f_bold = Font(name="Calibri", bold=True)
+    f_note = Font(name="Calibri", italic=True, size=9, color="555555")
+    fill_teal = PatternFill("solid", fgColor="0F9D8A")
+    fill_sec = PatternFill("solid", fgColor="D9F0EC")
+    fill_lbl = PatternFill("solid", fgColor="EEF2F3")
+    fill_band = PatternFill("solid", fgColor="F6F8F9")
+    status_fill = {
+        "Checked": PatternFill("solid", fgColor="E3F4E7"),
+        "Estimated": PatternFill("solid", fgColor="FFF3D6"),
+        "Custom": PatternFill("solid", fgColor="F1E4F7"),
+        "Not in food list": PatternFill("solid", fgColor="E9ECEF"),
+        "Not available": PatternFill("solid", fgColor="E9ECEF"),
+    }
+    period = f"{rd['start']:%d %b %Y} to {rd['end']:%d %b %Y}"
     wb = Workbook()
+    wb.properties.title = "CalorieBook report"
+    wb.properties.creator = "CalorieBook"
+
+    def banner(ws, text, ncols):
+        for c in range(1, ncols + 1):
+            ws.cell(1, c).fill = fill_teal
+        t = ws.cell(1, 1, text)
+        t.font = f_title
+        t.alignment = Alignment(vertical="center", indent=1)
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
+        ws.row_dimensions[1].height = 30
+
+    def fit(ws, landscape):
+        ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        ws.page_setup.orientation = "landscape" if landscape else "portrait"
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+
+    # ---------- Summary sheet ----------
     ws = wb.active
     ws.title = "Summary"
-    ws.append(["CalorieBook report"])
-    ws["A1"].font = Font(bold=True, size=14)
-    ws.append(["Period", f"{rd['start']:%d %b %Y} to {rd['end']:%d %b %Y}"])
-    ws.append(["Generated", f"{datetime.now(IST):%d %b %Y}"])
+    for col, w in zip("ABCD", (44, 18, 14, 30)):
+        ws.column_dimensions[col].width = w
+    banner(ws, "CalorieBook report", 4)
+
+    def kv(label, value):
+        row = ws.max_row + 1
+        a = ws.cell(row, 1, label)
+        a.font, a.fill, a.border = f_bold, fill_lbl, box
+        a.alignment = Alignment(vertical="center", wrap_text=True)
+        b = ws.cell(row, 2, value)
+        b.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=4)
+        for c in range(2, 5):
+            ws.cell(row, c).border = box
+
+    def sec(text):
+        row = ws.max_row + 2
+        for c in range(1, 5):
+            ws.cell(row, c).fill = fill_sec
+        ws.cell(row, 1, text).font = Font(name="Calibri", bold=True, size=12)
+        ws.row_dimensions[row].height = 20
+
+    def mini(header, rows, fmts):
+        row = ws.max_row + 1
+        for j, h in enumerate(header, start=1):
+            c = ws.cell(row, j, h)
+            c.font, c.fill, c.border = f_head, fill_teal, box
+            c.alignment = Alignment(horizontal="left" if j == 1 else "center", vertical="center")
+        for r in rows:
+            row = ws.max_row + 1
+            for j, v in enumerate(r, start=1):
+                c = ws.cell(row, j, v)
+                c.border = box
+                c.alignment = Alignment(horizontal="left" if j == 1 else "right")
+                if fmts[j - 1]:
+                    c.number_format = fmts[j - 1]
+                if j == 1 and v in status_fill:
+                    c.fill = status_fill[v]
+
+    kv("Period", period)
+    kv("Generated", f"{datetime.now(IST):%d %b %Y}")
     if name:
-        ws.append(["Prepared for", _xl_safe(name)])
-    ws.append([])
-    ws.append([REPORT_DISCLAIMER])
-    ws.cell(row=ws.max_row, column=1).alignment = Alignment(wrap_text=True, vertical="top")
-    ws.merge_cells(start_row=ws.max_row, start_column=1, end_row=ws.max_row, end_column=4)
-    ws.row_dimensions[ws.max_row].height = 75
-    ws.append([])
+        kv("Prepared for", _xl_safe(name))
+    row = ws.max_row + 2
+    d = ws.cell(row, 1, REPORT_DISCLAIMER)
+    d.font = f_note
+    d.alignment = Alignment(wrap_text=True, vertical="top")
+    ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=4)
+    ws.row_dimensions[row].height = 64
 
-    def head(t):
-        ws.append([t])
-        ws.cell(row=ws.max_row, column=1).font = bold
-
-    head("Summary")
-    ws.append(["Days logged", f"{rd['days_logged']} of {rd['n_days']}"])
-    ws.append(["Entries", rd["entries"]])
-    ws.append(["Average logged kcal per logged day", round(rd["avg"])])
+    sec("Summary")
+    kv("Days logged", f"{rd['days_logged']} of {rd['n_days']}")
+    kv("Entries", rd["entries"])
+    kv("Average logged kcal per logged day", round(rd["avg"]))
     if rd["wkend"] is not None and rd["wkday"] is not None:
-        ws.append(["Weekday average kcal", round(rd["wkday"])])
-        ws.append(["Weekend average kcal", round(rd["wkend"])])
-    ws.append(["Most logged food", _xl_safe(f"{rd['top_food'][0]} ({rd['top_food'][1]} times)")])
-    ws.append([])
-    head("Data quality: how entries were added")
-    ws.append(["Added by", "Entries", "Share %"])
-    for k, v, p in rd["methods"]:
-        ws.append([k, v, p])
-    ws.append([])
-    head("Data quality: logged calories by value type")
-    ws.append(["Value type", "kcal", "Share %"])
-    for k, v, p in rd["values"]:
-        ws.append([k, round(v), p])
-    ws.append([])
-    head("Macros")
+        kv("Weekday average kcal", round(rd["wkday"]))
+        kv("Weekend average kcal", round(rd["wkend"]))
+    kv("Most logged food", _xl_safe(f"{rd['top_food'][0]} ({rd['top_food'][1]} times)"))
+
+    sec("Data quality: how entries were added")
+    mini(["Added by", "Entries", "Share %"], [[k, v, p] for k, v, p in rd["methods"]], [None, "0", "0"])
+    sec("Data quality: logged calories by value type")
+    mini(["Value type", "Calories (kcal)", "Share %"], [[k, round(v), p] for k, v, p in rd["values"]],
+         [None, "#,##0", "0"])
+    row = ws.max_row + 1
+    n = ws.cell(row, 1, "Checked: calculated from IFCT 2017 values. Estimated: starter estimate or assumed "
+                "recipe. Custom: your own meal. Portion sizes are always your own entry.")
+    n.font = f_note
+    n.alignment = Alignment(wrap_text=True, vertical="top")
+    ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=4)
+    ws.row_dimensions[row].height = 30
+
+    sec("Macros (protein, carbs, fat)")
     m = rd["macros"]
     if m:
-        ws.append(["Status", m["label"] + " (Estimated means some values are not calculated from IFCT)"])
-        ws.append(["Average protein per day (g)", round(m["p"])])
-        ws.append(["Average carbs per day (g)", round(m["c"])])
-        ws.append(["Average fat per day (g)", round(m["f"])])
-        ws.append(["Share of macro calories", f"Protein {m['share']['Protein']}%, Carbs {m['share']['Carbs']}%, Fat {m['share']['Fat']}%"])
-        ws.append(["Logged calories that have macros", f"{m['cover_pct']}%"])
-        ws.append(["Of those, calories from Checked foods", f"{m['checked_pct']}%"])
-        ws.append(["Left out", "Custom meals and foods no longer in the food list have no macros."])
+        kv("Status", m["label"])
+        kv("Average protein per day", f"{round(m['p'])} g")
+        kv("Average carbs per day", f"{round(m['c'])} g")
+        kv("Average fat per day", f"{round(m['f'])} g")
+        kv("Share of macro calories",
+           f"Protein {m['share']['Protein']}%, Carbs {m['share']['Carbs']}%, Fat {m['share']['Fat']}%")
+        kv("Logged calories that have macros", f"{m['cover_pct']}%")
+        kv("Of those, from Checked foods", f"{m['checked_pct']}%")
+        kv("Left out", "Custom meals and foods no longer in the food list have no macros.")
     else:
-        ws.append(["No macro values for this period."])
-    ws.column_dimensions["A"].width = 42
-    ws.column_dimensions["B"].width = 36
-    ws.column_dimensions["C"].width = 12
-    ws.column_dimensions["D"].width = 12
+        kv("Macros", "No macro values for this period.")
+    fit(ws, False)
 
-    def sheet(title, header, rows, widths):
+    # ---------- table sheets ----------
+    def data_sheet(title, heading, header, rows, widths, aligns, fmts, status_cols=(), avg_row=None):
         s = wb.create_sheet(title)
-        s.append(header)
-        for c in s[1]:
-            c.font = bold
-        for r in rows:
-            s.append(r)
-        s.freeze_panes = "A2"
-        for i, w in enumerate(widths):
-            s.column_dimensions[chr(65 + i)].width = w
+        n = len(header)
+        banner(s, heading, n)
+        note = s.cell(2, 1, f"Period: {period}. Logged calories only. Calories and macros are approximate.")
+        note.font = f_note
+        for j, h in enumerate(header, start=1):
+            c = s.cell(4, j, h)
+            c.font, c.fill, c.border = f_head, fill_teal, box
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        s.row_dimensions[4].height = 30
+        for i, r in enumerate(rows):
+            row = 5 + i
+            for j, v in enumerate(r):
+                c = s.cell(row, j + 1, v)
+                c.border = box
+                c.alignment = Alignment(horizontal=aligns[j], vertical="center")
+                if fmts[j]:
+                    c.number_format = fmts[j]
+                if i % 2 == 1:
+                    c.fill = fill_band
+                if j in status_cols and v in status_fill:
+                    c.fill = status_fill[v]
+        last = 4 + len(rows)
+        if avg_row:
+            row = last + 2
+            for j, v in enumerate(avg_row):
+                c = s.cell(row, j + 1, v)
+                c.font = f_bold
+                c.fill = fill_sec
+                c.border = box
+                c.alignment = Alignment(horizontal=aligns[j], vertical="center")
+                if fmts[j] and not isinstance(v, str):
+                    c.number_format = fmts[j]
+            s.merge_cells(start_row=row, start_column=1, end_row=row, end_column=4)
+            s.cell(row, 1).alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        for j, w in enumerate(widths, start=1):
+            s.column_dimensions[get_column_letter(j)].width = w
+        s.freeze_panes = "A5"
+        s.auto_filter.ref = f"A4:{get_column_letter(n)}{max(last, 5)}"
+        s.print_title_rows = "4:4"
+        fit(s, n > 7)
         return s
 
-    sheet(
-        "Daily",
-        ["Date", "Day", "Day tag", "Entries", "kcal", "Protein g", "Carbs g", "Fat g"],
-        [
-            [r.Date.date(), r.Day, r.Tag, int(r.Entries), round(r.kcal), _n(r.Protein), _n(r.Carbs), _n(r.Fat)]
-            for r in rd["daily"].itertuples()
-        ],
-        [12, 6, 18, 9, 9, 11, 11, 9],
+    dd = rd["daily"]
+    mean = lambda col: _n(dd[col].mean(), 0)
+    data_sheet(
+        "Daily", "Daily table",
+        ["Date", "Day", "Day tag", "Entries", "Calories (kcal)", "Protein (g)", "Carbs (g)", "Fat (g)"],
+        [[r.Date.date(), r.Day, r.Tag, int(r.Entries), round(r.kcal), _n(r.Protein), _n(r.Carbs), _n(r.Fat)]
+         for r in dd.itertuples()],
+        [14, 8, 20, 10, 16, 13, 13, 11],
+        ["center", "center", "left", "center", "right", "right", "right", "right"],
+        ["dd mmm yyyy", None, None, "0", "#,##0", "0.0", "0.0", "0.0"],
+        avg_row=["Average per logged day", "", "", "", mean("kcal"), _n(dd["Protein"].mean()),
+                 _n(dd["Carbs"].mean()), _n(dd["Fat"].mean())],
     )
-    sheet(
-        "Top foods",
-        ["Food", "Times logged", "Total kcal", "Calorie value"],
+    data_sheet(
+        "Top foods", "Top 10 foods",
+        ["Food", "Times logged", "Total calories (kcal)", "Calorie value"],
         [[_xl_safe(r.Food), int(r.Times), round(r.TotalKcal), r.Status] for r in rd["top"].itertuples()],
-        [36, 14, 12, 16],
+        [38, 14, 22, 18],
+        ["left", "center", "right", "center"],
+        [None, "0", "#,##0", None],
+        status_cols=(3,),
     )
-    sheet(
-        "All entries",
-        ["Date", "Meal", "Food", "Unit", "Quantity", "kcal", "Added by", "Calorie value",
-         "Protein g", "Carbs g", "Fat g", "Macro value"],
-        [
-            [r[0].date(), r[1], _xl_safe(r[2]), _xl_safe(r[3]), r[4], _n(r[5]), r[6], r[7],
-             _n(r[8]), _n(r[9]), _n(r[10]), r[11]]
-            for r in rd["ent"].itertuples(index=False)
-        ],
-        [12, 11, 34, 20, 10, 9, 14, 16, 11, 11, 9, 14],
+    data_sheet(
+        "All entries", "All entries",
+        ["Date", "Meal", "Food", "Unit", "Quantity", "Calories (kcal)", "Added by", "Calorie value",
+         "Protein (g)", "Carbs (g)", "Fat (g)", "Macro value"],
+        [[r[0].date(), r[1], _xl_safe(r[2]), _xl_safe(r[3]), r[4], _n(r[5]), r[6], r[7],
+          _n(r[8]), _n(r[9]), _n(r[10]), r[11]] for r in rd["ent"].itertuples(index=False)],
+        [14, 11, 34, 22, 10, 14, 14, 16, 12, 11, 10, 15],
+        ["center", "left", "left", "left", "right", "right", "center", "center", "right", "right", "right", "center"],
+        ["dd mmm yyyy", None, None, None, "General", "#,##0", None, None, "0.0", "0.0", "0.0", None],
+        status_cols=(7, 11),
     )
-    for row in wb["All entries"].iter_rows(min_row=2, max_col=1):
-        row[0].number_format = "yyyy-mm-dd"
-    for row in wb["Daily"].iter_rows(min_row=2, max_col=1):
-        row[0].number_format = "yyyy-mm-dd"
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -1843,6 +1969,10 @@ def render_report(client, today_date):
     except Exception as ex:
         d2.error("PDF file could not be made.")
         d2.code(str(ex))
+    st.caption(
+        "On iPhone the file opens in another app (Numbers or Preview). To come back here, "
+        "swipe up from the bottom edge of the screen to open the app switcher, then tap this app."
+    )
     st.caption(REPORT_DISCLAIMER)
 
     import pandas as pd
@@ -1905,7 +2035,6 @@ if st.session_state.get("user"):
         st.session_state["_clear_cookie"] = True
         st.session_state["login_notice"] = "Your login expired. Please log in again."
         st.rerun()
-    render_debug()
     today_date = datetime.now(IST).date()
     today = today_date.isoformat()
     week_start = (today_date - timedelta(days=6)).isoformat()
@@ -2004,6 +2133,21 @@ if st.session_state.get("user"):
     st.subheader("Today")
     total = sum(e["kcal"] for e in entries)
     st.metric("Total today (approx.)", f"{round(total)} kcal")
+    try:
+        _prof = load_profile_row(sb, user)
+        _bud = day_budget(_prof, today_date)
+    except Exception:
+        _prof, _bud = {}, None
+    st.session_state["_day_budget"] = _bud  # used by the review screen
+    st.session_state["_day_eaten"] = total
+    _bt = budget_text(_bud, total)
+    if _bt:
+        st.write("**" + _bt + "**")
+        st.caption("General estimate from your Profile. Not reviewed by a dietitian. Not medical advice.")
+    elif _bud and _bud.get("blocked"):
+        st.caption("No calorie target is given for your profile. See the Profile screen.")
+    elif not _prof:
+        st.caption("Fill in your Profile to see how many calories are left today.")
     if entries:
         try:
             mt = macro_totals(entries, load_all_foods(sb))
@@ -2408,8 +2552,28 @@ if st.session_state.get("user"):
     st.stop()
 
 # ---------- Logged out ----------
-render_debug()
-st.warning(TESTER_WARNING)
+LOGIN_CSS = """
+<style>
+.cb-hero{background:linear-gradient(135deg,rgba(15,157,138,.16),rgba(76,110,245,.12));
+border:1px solid rgba(128,128,128,.22);border-radius:16px;padding:18px 18px 12px 18px;margin:4px 0 14px 0;}
+.cb-hero-t{font-size:1.15rem;font-weight:650;line-height:1.35;margin:0 0 10px 0;}
+.cb-chip{display:inline-block;font-size:.8rem;padding:3px 10px;margin:0 6px 6px 0;border-radius:999px;
+background:rgba(15,157,138,.16);border:1px solid rgba(15,157,138,.35);}
+.cb-hero-s{font-size:.8rem;opacity:.75;margin-top:2px;}
+</style>
+<div class="cb-hero">
+<div class="cb-hero-t">A free food diary for Indian home food</div>
+<span class="cb-chip">Roti, dal, katori portions</span>
+<span class="cb-chip">Search</span>
+<span class="cb-chip">Voice: Hindi, English</span>
+<span class="cb-chip">Photo</span>
+<span class="cb-chip">Protein, carbs, fat</span>
+<span class="cb-chip">Excel and PDF report</span>
+<div class="cb-hero-s">Prototype test version. Adults (18+) only. Not medical advice.
+Voice and photos go to Google AI.</div>
+</div>
+"""
+st.markdown(LOGIN_CSS, unsafe_allow_html=True)
 _notice = st.session_state.pop("login_notice", None)
 if _notice:
     st.info(_notice)
@@ -2445,7 +2609,10 @@ with tab_login:
                 st.code(str(e))
 
 with tab_signup:
-    st.caption("By creating an account you accept the test notice above.")
+    st.caption(
+        "By creating an account you accept the test notice. Open "
+        "\"Read before you use this test version\" below."
+    )
     email2 = st.text_input("Email", key="signup_email", autocomplete="username")
     password2 = st.text_input(
         "Password (at least 6 characters)", type="password", key="signup_password",
@@ -2473,3 +2640,6 @@ with tab_signup:
             except Exception as e:
                 st.error("Sign up failed.")
                 st.code(str(e))
+
+with st.expander("Read before you use this test version"):
+    st.markdown(TESTER_WARNING)
